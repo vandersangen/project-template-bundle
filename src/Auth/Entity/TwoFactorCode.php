@@ -17,8 +17,9 @@ use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 /**
  * A code sent by mail, stored only as a keyed hash.
  *
- * A code is usable until it expires, is used, or has had too many wrong attempts. Exactly one of user and
- * superAdminUser is set.
+ * A code is usable until it expires, is used, or has had too many wrong attempts; TwoFactorCodeRepository claims an
+ * attempt and marks a code used atomically in the database, so the attempts and usedAt of a loaded entity may be
+ * stale. Exactly one of user and superAdminUser is set.
  */
 #[ORM\Entity(repositoryClass: TwoFactorCodeRepository::class)]
 #[ORM\Table(name: 'two_factor_codes')]
@@ -130,27 +131,5 @@ class TwoFactorCode
     public function getCreatedAt(): DateTimeImmutable
     {
         return $this->createdAt;
-    }
-
-    /**
-     * @param DateTimeImmutable $now         The current time.
-     * @param int               $maxAttempts How many wrong attempts a code allows.
-     */
-    public function isUsable(DateTimeImmutable $now, int $maxAttempts): bool
-    {
-        return $this->usedAt === null && $now < $this->expiresAt && $this->attempts < $maxAttempts;
-    }
-
-    public function recordFailedAttempt(): void
-    {
-        $this->attempts++;
-    }
-
-    /**
-     * @param DateTimeImmutable $now The current time.
-     */
-    public function markUsed(DateTimeImmutable $now): void
-    {
-        $this->usedAt = $now;
     }
 }

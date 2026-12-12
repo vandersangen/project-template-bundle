@@ -1,0 +1,116 @@
+# Tweestapsverificatie (2FA)
+
+Een gebruiker (`User`) of super-admin (`SuperAdminUser`) heeft hoogstens één methode: een authenticator-app (TOTP) of een
+code per mail. De methode staat in `two_factor_methods` (bevestigd of nog in opzet), de verstuurde mailcodes staan als
+gehashte waarden in `two_factor_codes`. Backup-codes (8 stuks, eenmalig getoond) horen bij beide methoden.
+
+## Modus per gebruikerstype
+
+Een project kent gebruikerstypen en geeft elk een modus (`project_template.two_factor`):
+
+```yaml
+project_template:
+    two_factor:
+        issuer: 'Mijn App'            # naam in de authenticator-app (standaard 'App')
+        user_types:                   # sleutel: a-z, daarna hoogstens 19 van a-z, 0-9, _
+            default: { mode: optional }
+            member: { mode: required }
+        email_code:
+            length: 6                 # 6 tot 10 cijfers
+            valid_minutes: 10
+            max_attempts: 5           # pogingen per code
+            resend_after_seconds: 60  # minimale tijd tussen twee codes
+            max_per_hour: 5           # codes per account per uur
+```
+
+Zonder config bestaat er één type `default` met modus `optional`; de `email_code`-waarden hierboven zijn de standaard.
+
+| Modus | Inloggen | Instellen |
+|-------|----------|-----------|
+| `off` | Altijd klaar na het wachtwoord, ook als er een methode is opgeslagen. | Geweigerd (403). |
+| `optional` | Vraagt een code als er een bevestigde methode is. | Vrijwillig, via `/api/profile/2fa/*`. |
+| `required` | Zonder bevestigde methode eerst verplicht instellen (`twoFactorSetupRequired`). | Verplicht bij inloggen en registreren. |
+
+Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit: hun methode blijft staan maar telt niet.
+
+## De resolver
+
+`TwoFactorUserTypeResolverInterface::resolveUserTypeOf(TwoFactorSubject)` zegt bij welk type een account hoort. De
+standaard (`DefaultTwoFactorUserTypeResolver`) geeft `default` aan iedereen. Een project met meer typen maakt een eigen
+implementatie en zet die als alias in `services.yaml`. Een sleutel die niet in de config staat geeft
+`UnknownTwoFactorUserTypeException`.
+
+## De mail met de code
+
+De mail komt uit `TwoFactorCodeMailRendererInterface::render(subject, code, validMinutes)`. De bundle levert
+`DefaultTwoFactorCodeMailRenderer`; een project met eigen tekst of huisstijl zet de interface als alias naar de eigen
+renderer. De renderer wordt ook aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de
+`mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
+
+De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
+waard is. De code staat nergens leesbaar: niet in een log, niet in `mails`.
+
+## Routes
+
+Challenges zijn getekende, kortlevende tokens (300 s voor inloggen, 900 s voor instellen).
+
+Publiek (de consumer maakt ze open in de eigen `security.yaml`; zie `tests/App/config/packages/security.yaml`):
+
+| Route | Doel |
+|-------|------|
+| `POST /api/auth/login` | Wachtwoord. Antwoord: `{token, user}`, of `{twoFactorRequired, method, challenge[, codeSent]}`, of `{twoFactorSetupRequired, challenge, methods}`. |
+| `POST /api/auth/register` | Als login. Bij modus `required` geen token maar `201 {twoFactorSetupRequired, challenge, methods}`. |
+| `POST /api/auth/2fa/verify` | `{challenge, code}`: een TOTP-code, een mailcode of een backup-code. Antwoord als een geslaagde login. |
+| `POST /api/auth/2fa/resend` | `{challenge}`: stuurt een nieuwe mailcode (204). |
+| `POST /api/auth/2fa/setup` | `{challenge, method: totp\|email}`: start het instellen. TOTP geeft `{method, secret, otpauthUri}`, mail `{method}`. |
+| `POST /api/auth/2fa/setup/confirm` | `{challenge, code}`: bevestigt en rondt de login af; antwoord `{token, user, backupCodes}`. |
+
+`/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` moeten net als `/api/auth/2fa/verify`
+publiek zijn; anders blokkeert de firewall ze.
+
+Met JWT (`/api/profile/2fa/...`): `status`, `setup` en `enable` (TOTP), `email/setup` en `email/enable` (mail),
+`email/code` en `disable`. Uitzetten vraagt een geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt
+de INLOG-code die een ingelogde gebruiker met de mailmethode daarvoor nodig heeft.
+
+Foutantwoorden: 401 ongeldige of verlopen challenge of code, 403 niet beschikbaar (modus `off`), 409 al ingeschakeld,
+422 account heeft geen mailadres, 429 te veel codes (met `Retry-After`/`retryAfter`), 503 mail niet te versturen.
+
+### Gedrag bij inloggen
+
+- Binnen `resend_after_seconds` na een eerdere code stuurt een nieuwe login geen nieuwe code: het antwoord heeft
+  `codeSent: false` (de eerdere code of een backup-code werkt nog). Hetzelfde bij het uurlimiet: de login geeft dan de
+  challenge met `codeSent: false`, geen 429 meer. `codeSent` staat alleen bij de mailmethode.
+- Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
+  andere een backup-code.
+- Een gebruiker zonder mailadres kan de mailmethode niet instellen (422).
+
+## Een project met een eigen login
+
+Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aan en geeft zelf het token uit:
+
+1. Na een geldig wachtwoord: `startAfterPassword($subject)` geeft een `TwoFactorLoginStep` (`COMPLETE`,
+   `CODE_REQUIRED` of `SETUP_REQUIRED`).
+2. `completeWithCode($challenge, $code)` geeft het `TwoFactorSubject` terug, of `null`; geef dan het eigen token uit.
+3. Verder: `resendCode()`, `sendLoginCodeByMail()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`.
+
+## Resetten
+
+Een account dat zijn tweede factor kwijt is, gaat uit met:
+
+```bash
+php bin/console bundle:two-factor:reset user jan@example.com
+php bin/console bundle:two-factor:reset super-admin rick
+```
+
+Dit verwijdert de methode (bevestigd of niet) en alle codes. Onbekend account: exit 1. Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
+Een super-admin zonder `email` kan alleen TOTP gebruiken.
+
+## Migratie `Version20261211090000`
+
+- Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-methode mee naar `two_factor_methods` (zelfde
+  versleutelde secret en backup-hashes).
+- Een niet bevestigde opzet (`totp_pending_secret`) vervalt.
+- Gebruikers met `totp_enabled = 1` maar zonder secret verliezen de vlag.
+- Daarna verdwijnen de `users.totp_*`-kolommen; `super_admin_users` krijgt een optionele `email`.
+- `down()` zet de kolommen terug en kopieert alleen bevestigde TOTP van gebruikers; mailmethoden, methoden van
+  super-admins en alle codes gaan verloren.

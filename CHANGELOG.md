@@ -5,6 +5,39 @@ alle consumers bij hun eerstvolgende `composer update`.
 
 ## [Unreleased]
 
+- **Tweestapsverificatie: een code per mail, een modus per gebruikerstype en verplichte setup (`docs/two-factor.md`).**
+  Naast een authenticator-app kan een gebruiker of super-admin een code per mail gebruiken. Per gebruikerstype staat
+  2FA `off`, `optional` of `required` (config `project_template.two_factor`, standaard één type `default` met
+  `optional`); een resolver (`TwoFactorUserTypeResolverInterface`) zegt bij welk type een account hoort, een renderer
+  (`TwoFactorCodeMailRendererInterface`) maakt de mail. Nieuw: `MailService::sendNow()`, de routes
+  `/api/auth/2fa/{resend,setup,setup/confirm}`, `/api/profile/2fa/email/{setup,enable,code}`, het commando
+  `bundle:two-factor:reset <user|super-admin> <e-mailadres|gebruikersnaam>` en een optioneel `email` op
+  `SuperAdminUser`.
+  - **Breaking, lees dit vóór het updaten:**
+    - `User` heeft de acht TOTP-methodes niet meer: `isTotpEnabled`, `setTotpEnabled`, `getTotpSecret`,
+      `setTotpSecret`, `getTotpPendingSecret`, `setTotpPendingSecret`, `getTotpBackupCodes`, `setTotpBackupCodes`. De
+      kolommen `users.totp_*` zijn weg; de gegevens staan in `two_factor_methods`
+      (`TwoFactorMethodRepository::findMethodOf()`).
+    - `TwoFactorChallengeService::mint(subject, purpose)` en `resolve(challenge, purpose)` vervangen `mint(int)` en
+      `resolveUserId()`; de constructor vraagt een `ClockInterface`.
+    - De binding van `$issuer` is van `TwoFactorController` naar `TwoFactorSetupService` verhuisd;
+      `TwoFactorSetupService` vraagt nu ook een `TwoFactorPolicyService` en `startSetup()` kan
+      `TwoFactorNotAvailableException` gooien. `AuthService`, `TwoFactorController`, `MailService` en
+      `SendMailMessageHandler` kregen andere constructor-argumenten; dat raakt alleen code die ze met de hand
+      aanmaakt. `TooManyTwoFactorCodesException` vraagt `retryAfterSeconds`.
+    - `POST /api/auth/register` geeft voor een gebruikerstype met modus `required` geen token maar `201
+      {twoFactorSetupRequired, challenge, methods}`.
+    - `POST /api/auth/login` geeft bij het uurlimiet van mailcodes geen 429 meer maar de challenge met
+      `codeSent: false`.
+    - Maak `/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` publiek in de eigen
+      `security.yaml`, zoals `/api/auth/2fa/verify` (zie `tests/App/config/packages/security.yaml`).
+  - **Migratie `Version20261211090000`:** bevestigde TOTP van gebruikers gaat mee naar `two_factor_methods`; een niet
+    bevestigde opzet (`totp_pending_secret`) vervalt; wie `totp_enabled = 1` had zonder secret verliest de vlag.
+    `down()` bewaart alleen bevestigde TOTP van gebruikers; mailmethoden, methoden van super-admins en alle codes gaan
+    verloren.
+  - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
+    (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
+  - Een login binnen `resend_after_seconds` na een eerdere code stuurt geen nieuwe (`codeSent: false`).
 - **Cron: een cron in een andere tijdzone dan UTC draait weer op tijd.** `CronScheduleResolver::getNextRunAt()` gaf de
   volgende run terug in de tijdzone van de cron. Doctrine slaat `crons.next_run_at` op als kloktijd zonder zone, en
   `CronRepository::findDue()` vergelijkt die met nu in de standaardtijdzone van PHP. Een cron in `Europe/Amsterdam` liep

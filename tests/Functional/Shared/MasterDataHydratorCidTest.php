@@ -7,7 +7,6 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Shared;
 use Doctrine\Bundle\DoctrineBundle\Mapping\MappingDriver;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\Driver\AttributeDriver;
-use Doctrine\ORM\Tools\SchemaTool;
 use Doctrine\Persistence\Mapping\Driver\MappingDriverChain;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\EntityReferenceRegistry;
@@ -36,8 +35,14 @@ class MasterDataHydratorCidTest extends KernelTestCase
 
         $this->entityManager->getConnection()->executeStatement('DROP TABLE IF EXISTS cid_test_items');
 
-        $schemaTool = new SchemaTool($this->entityManager);
-        $schemaTool->createSchema([$this->entityManager->getClassMetadata(CidTestItem::class)]);
+        $this->entityManager->getConnection()->executeStatement(
+            'CREATE TABLE cid_test_items ('
+            . 'id INT AUTO_INCREMENT NOT NULL, '
+            . 'cid VARCHAR(50) NOT NULL, '
+            . 'name VARCHAR(100) NOT NULL, '
+            . 'UNIQUE INDEX UNIQ_CID_TEST_ITEMS_CID (cid), '
+            . 'PRIMARY KEY (id))',
+        );
     }
 
     protected function tearDown(): void

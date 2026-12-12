@@ -12,6 +12,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService;
@@ -66,6 +67,8 @@ class TwoFactorController extends AbstractController
 
         try {
             $start = $this->setupService->startSetup($user, TwoFactorMethodType::TOTP);
+        } catch (TwoFactorNotAvailableException) {
+            return $this->notAvailableResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         }
@@ -93,6 +96,8 @@ class TwoFactorController extends AbstractController
 
         try {
             $this->setupService->startSetup($user, TwoFactorMethodType::EMAIL);
+        } catch (TwoFactorNotAvailableException) {
+            return $this->notAvailableResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         } catch (NoTwoFactorEmailAddressException) {
@@ -202,6 +207,14 @@ class TwoFactorController extends AbstractController
     private function authenticationRequiredResponse(): JsonResponse
     {
         return $this->json(['error' => 'Authentication required'], Response::HTTP_UNAUTHORIZED);
+    }
+
+    private function notAvailableResponse(): JsonResponse
+    {
+        return $this->json(
+            ['error' => 'Two-factor authentication is not available for this account'],
+            Response::HTTP_FORBIDDEN,
+        );
     }
 
     private function alreadyEnabledResponse(): JsonResponse

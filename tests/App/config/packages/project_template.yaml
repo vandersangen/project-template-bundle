@@ -13,3 +13,4 @@ project_template:
         user_types:
             member: { mode: required }
             admin: { mode: optional }
+            outsider: { mode: 'off' }

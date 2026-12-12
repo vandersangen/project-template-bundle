@@ -8,7 +8,8 @@ use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface;
 
 /**
- * A user whose email starts with "required-" is a member, everyone else (a super admin included) is an admin.
+ * A user whose email starts with "required-" is a member, one starting with "off-" an outsider (mode off), everyone
+ * else (a super admin included) is an admin.
  */
 final readonly class TestTwoFactorUserTypeResolver implements TwoFactorUserTypeResolverInterface
 {
@@ -21,6 +22,10 @@ final readonly class TestTwoFactorUserTypeResolver implements TwoFactorUserTypeR
     {
         if (str_starts_with((string) $subject->getTwoFactorEmail(), 'required-')) {
             return 'member';
+        }
+
+        if (str_starts_with((string) $subject->getTwoFactorEmail(), 'off-')) {
+            return 'outsider';
         }
 
         return 'admin';

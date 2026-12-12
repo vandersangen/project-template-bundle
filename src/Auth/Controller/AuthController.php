@@ -13,6 +13,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -124,6 +125,8 @@ class AuthController extends AbstractController
             $start = $this->authService->startTwoFactorSetup($challenge, $method);
         } catch (InvalidTwoFactorChallengeException) {
             return $this->invalidChallengeResponse();
+        } catch (TwoFactorNotAvailableException) {
+            return $this->notAvailableResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         } catch (NoTwoFactorEmailAddressException) {
@@ -237,6 +240,14 @@ class AuthController extends AbstractController
     private function invalidChallengeResponse(): JsonResponse
     {
         return $this->json(['error' => 'Invalid or expired challenge'], Response::HTTP_UNAUTHORIZED);
+    }
+
+    private function notAvailableResponse(): JsonResponse
+    {
+        return $this->json(
+            ['error' => 'Two-factor authentication is not available for this account'],
+            Response::HTTP_FORBIDDEN,
+        );
     }
 
     private function alreadyEnabledResponse(): JsonResponse

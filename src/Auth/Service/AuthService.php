@@ -15,6 +15,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorUserTypeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
@@ -113,6 +114,7 @@ class AuthService
      * @return TwoFactorSetupStart What the user needs to confirm the setup.
      *
      * @throws InvalidTwoFactorChallengeException  When the challenge is invalid.
+     * @throws TwoFactorNotAvailableException      When the user type has two-factor mode off.
      * @throws TwoFactorAlreadyEnabledException    When the user has a confirmed method.
      * @throws NoTwoFactorEmailAddressException    When the method by mail is set up for a user without an address.
      * @throws TwoFactorCodeResendTooSoonException When the previous setup code by mail is younger than allowed.

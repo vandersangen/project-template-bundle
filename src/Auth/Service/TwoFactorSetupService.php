@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 use SensitiveParameter;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
@@ -14,7 +15,9 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorUserTypeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorSetupStart;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
@@ -33,6 +36,7 @@ readonly class TwoFactorSetupService
      * @param TotpService               $totpService      Secrets, TOTP codes and backup codes.
      * @param EmailTwoFactorCodeService $emailCodeService Codes by mail.
      * @param TwoFactorResetService     $resetService     Removes a method and its codes.
+     * @param TwoFactorPolicyService    $policyService    The mode of the account's user type.
      * @param string                    $issuer           The issuer name shown in an authenticator app.
      */
     public function __construct(
@@ -40,6 +44,7 @@ readonly class TwoFactorSetupService
         private TotpService $totpService,
         private EmailTwoFactorCodeService $emailCodeService,
         private TwoFactorResetService $resetService,
+        private TwoFactorPolicyService $policyService,
         private string $issuer,
     ) {
     }
@@ -52,6 +57,8 @@ readonly class TwoFactorSetupService
      *
      * @return TwoFactorSetupStart What the account needs to confirm the setup.
      *
+     * @throws TwoFactorNotAvailableException     When the account's user type has two-factor mode off.
+     * @throws UnknownTwoFactorUserTypeException   When the account's user type is not configured.
      * @throws TwoFactorAlreadyEnabledException    When the account has a confirmed method.
      * @throws NoTwoFactorEmailAddressException    When a method by mail is set up for an account without an address.
      * @throws TwoFactorCodeResendTooSoonException When the previous setup code by mail is younger than allowed.
@@ -60,6 +67,11 @@ readonly class TwoFactorSetupService
      */
     public function startSetup(TwoFactorSubject $subject, TwoFactorMethodType $method): TwoFactorSetupStart
     {
+        // With mode off a login never asks for the method, so setting one up would only suggest a protection.
+        if ($this->policyService->modeFor($subject) === TwoFactorMode::OFF) {
+            throw new TwoFactorNotAvailableException();
+        }
+
         $existingMethod = $this->methodRepository->findMethodOf($subject);
 
         if ($existingMethod !== null && $existingMethod->isConfirmed()) {

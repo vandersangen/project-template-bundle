@@ -17,6 +17,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
@@ -175,6 +176,21 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $service->startSetup($user, TwoFactorMethodType::EMAIL);
     }
 
+    public function testStartWhileTheModeIsOffThrowsAndStoresNothing(): void
+    {
+        $user = $this->createUser();
+
+        foreach ([TwoFactorMethodType::TOTP, TwoFactorMethodType::EMAIL] as $method) {
+            try {
+                $this->service('off')->startSetup($user, $method);
+                $this->fail('Expected a TwoFactorNotAvailableException.');
+            } catch (TwoFactorNotAvailableException) {
+                $this->assertNull($this->methodRepository->findMethodOf($user));
+                $this->assertCount(0, $this->sentEmails);
+            }
+        }
+    }
+
     public function testStartingAgainReplacesAnUnconfirmedMethod(): void
     {
         $user = $this->createUser();
@@ -295,14 +311,39 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         return ['secret' => $secret, 'backupCodes' => $backupCodes];
     }
 
-    private function service(): TwoFactorSetupService
+    /**
+     * @param string $mode The two-factor mode of the account's user type.
+     */
+    private function service(string $mode = 'optional'): TwoFactorSetupService
     {
         return new TwoFactorSetupService(
             $this->methodRepository,
             $this->totpService,
             $this->emailCodeService,
             $this->resetService(),
+            $this->policyService($mode),
             'Test Issuer',
+        );
+    }
+
+    /**
+     * @param string $mode The two-factor mode of the one user type, `default`.
+     */
+    private function policyService(string $mode): TwoFactorPolicyService
+    {
+        $userTypeResolver = $this->createStub(TwoFactorUserTypeResolverInterface::class);
+        $userTypeResolver->method('resolveUserTypeOf')->willReturn('default');
+
+        return new TwoFactorPolicyService(
+            $userTypeResolver,
+            ['default' => ['mode' => $mode]],
+            [
+                'length' => 6,
+                'valid_minutes' => 10,
+                'max_attempts' => 5,
+                'resend_after_seconds' => 60,
+                'max_per_hour' => 5,
+            ],
         );
     }
 
@@ -332,17 +373,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             new MailEmailFactory(),
         );
 
-        $policyService = new TwoFactorPolicyService(
-            $this->createMock(TwoFactorUserTypeResolverInterface::class),
-            ['default' => ['mode' => 'optional']],
-            [
-                'length' => 6,
-                'valid_minutes' => 10,
-                'max_attempts' => 5,
-                'resend_after_seconds' => 60,
-                'max_per_hour' => 5,
-            ],
-        );
+        $policyService = $this->policyService('optional');
 
         return new EmailTwoFactorCodeService(
             $this->codeRepository,

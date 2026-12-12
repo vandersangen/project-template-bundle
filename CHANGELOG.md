@@ -1,6 +1,6 @@
 # Changelog
 
-Alle noemenswaardige wijzigingen per release. Consumers pinnen `^0.8`; elke tag bereikt
+Alle noemenswaardige wijzigingen per release. Consumers pinnen `^0.9`; elke tag bereikt
 alle consumers bij hun eerstvolgende `composer update`.
 
 ## [Unreleased]
@@ -22,15 +22,12 @@ alle consumers bij hun eerstvolgende `composer update`.
       (`TwoFactorMethodRepository::findMethodOf()`).
     - `TwoFactorChallengeService::mint(subject, purpose)` en `resolve(challenge, purpose)` vervangen `mint(int)` en
       `resolveUserId()`; de constructor vraagt een `ClockInterface`.
-    - De binding van `$issuer` is van `TwoFactorController` naar `TwoFactorSetupService` verhuisd;
-      `TwoFactorSetupService` vraagt nu ook een `TwoFactorPolicyService` en `startSetup()` kan
-      `TwoFactorNotAvailableException` gooien. `AuthService`, `TwoFactorController`, `MailService`,
-      `SendMailMessageHandler` en `JwtRefreshListener` kregen andere constructor-argumenten; dat raakt alleen code die ze met de hand
-      aanmaakt. `TooManyTwoFactorCodesException` vraagt `retryAfterSeconds`.
+    - De binding van `$issuer` is van `TwoFactorController` naar het nieuwe `TwoFactorSetupService` verhuisd.
+      `AuthService`, `TwoFactorController`, `MailService`, `SendMailMessageHandler` en `JwtRefreshListener` kregen
+      andere constructor-argumenten; dat raakt alleen code die ze met de hand aanmaakt.
     - `POST /api/auth/register` geeft voor een gebruikerstype met modus `required` geen token maar `201
       {twoFactorSetupRequired, challenge, methods}`.
-    - `POST /api/auth/login` geeft bij het uurlimiet van mailcodes geen 429 meer maar de challenge met
-      `codeSent: false`.
+    - `GET /api/profile/2fa/status` geeft naast `enabled` nu ook `method` (`totp`, `email` of `null`).
     - Maak `/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` publiek in de eigen
       `security.yaml`, zoals `/api/auth/2fa/verify` (zie `tests/App/config/packages/security.yaml`).
   - **Migratie `Version20261211090000`:** bevestigde TOTP van gebruikers gaat mee naar `two_factor_methods`; een niet
@@ -39,7 +36,11 @@ alle consumers bij hun eerstvolgende `composer update`.
     verloren.
   - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
     (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
-  - Een login binnen `resend_after_seconds` na een eerdere code stuurt geen nieuwe (`codeSent: false`).
+  - Een login binnen `resend_after_seconds` na een eerdere code, of na het uurlimiet, stuurt geen nieuwe code maar
+    geeft de challenge met `codeSent: false`.
+  - 2FA voor super-admins kan alleen via de services: de form-login `/super-admin/login` van de bundle dwingt de modus
+    niet af. Een project dat super-admins op `required` zet, importeert die login niet maar gebruikt een eigen login
+    met `TwoFactorLoginService` (`docs/two-factor.md`).
   - Modus `required`: een account zonder bevestigde methode (na uitzetten of reset) krijgt van `JwtRefreshListener` geen
     nieuw `X-Auth-Token` meer; het lopende token loopt af en de volgende login vraagt eerst een methode.
 - **Cron: een cron in een andere tijdzone dan UTC draait weer op tijd.** `CronScheduleResolver::getNextRunAt()` gaf de

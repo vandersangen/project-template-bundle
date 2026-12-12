@@ -69,8 +69,8 @@ Publiek (de consumer maakt ze open in de eigen `security.yaml`; zie `tests/App/c
 | `POST /api/auth/login` | Wachtwoord. Antwoord: `{token, user}`, of `{twoFactorRequired, method, challenge[, codeSent]}`, of `{twoFactorSetupRequired, challenge, methods}`. |
 | `POST /api/auth/register` | Als login. Bij modus `required` geen token maar `201 {twoFactorSetupRequired, challenge, methods}`. |
 | `POST /api/auth/2fa/verify` | `{challenge, code}`: een TOTP-code, een mailcode of een backup-code. Antwoord als een geslaagde login. |
-| `POST /api/auth/2fa/resend` | `{challenge}`: stuurt een nieuwe mailcode (204). |
-| `POST /api/auth/2fa/setup` | `{challenge, method: totp\|email}`: start het instellen. TOTP geeft `{method, secret, otpauthUri}`, mail `{method}`. |
+| `POST /api/auth/2fa/resend` | `{challenge}` van een login: stuurt een nieuwe mailcode (204). Een setup-challenge wordt geweigerd (401). |
+| `POST /api/auth/2fa/setup` | `{challenge, method: totp\|email}`: start het instellen. TOTP geeft `{method, secret, otpauthUri}`, mail `{method}`. Een nieuwe setup-code per mail vraag je door deze route opnieuw aan te roepen. |
 | `POST /api/auth/2fa/setup/confirm` | `{challenge, code}`: bevestigt en rondt de login af; antwoord `{token, user, backupCodes}`. |
 
 `/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` moeten net als `/api/auth/2fa/verify`
@@ -78,16 +78,26 @@ publiek zijn; anders blokkeert de firewall ze.
 
 Met JWT (`/api/profile/2fa/...`): `status`, `setup` en `enable` (TOTP), `email/setup` en `email/enable` (mail),
 `email/code` en `disable`. Uitzetten vraagt een geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt
-de INLOG-code die een ingelogde gebruiker met de mailmethode daarvoor nodig heeft.
+de inlogcode die een ingelogde gebruiker met de mailmethode daarvoor nodig heeft. `status` geeft
+`{enabled, method}`.
 
-Foutantwoorden: 401 ongeldige of verlopen challenge of code, 403 niet beschikbaar (modus `off`), 409 al ingeschakeld,
-422 account heeft geen mailadres, 429 te veel codes (met `Retry-After`/`retryAfter`), 503 mail niet te versturen.
+Foutantwoorden:
+
+| Status | Wanneer |
+|--------|---------|
+| 400 | Verplicht veld ontbreekt; onbekende `method`; `setup/confirm` of profiel-`enable` zonder gestart instellen; verkeerde code bij profiel-`enable`, `email/enable` of `disable`. |
+| 401 | Ongeldige of verlopen challenge (ook van de verkeerde soort of van een super-admin op deze routes); verkeerde code bij `/api/auth/2fa/verify` en `/api/auth/2fa/setup/confirm`; geen geldig token op `/api/profile/2fa/*`. |
+| 403 | Instellen bij modus `off`. |
+| 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode. |
+| 422 | Mailmethode voor een account zonder mailadres. |
+| 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt (met `Retry-After` en `retryAfter`). |
+| 503 | De mail met de code kon niet worden verstuurd. |
 
 ### Gedrag bij inloggen
 
 - Binnen `resend_after_seconds` na een eerdere code stuurt een nieuwe login geen nieuwe code: het antwoord heeft
   `codeSent: false` (de eerdere code of een backup-code werkt nog). Hetzelfde bij het uurlimiet: de login geeft dan de
-  challenge met `codeSent: false`, geen 429 meer. `codeSent` staat alleen bij de mailmethode.
+  challenge met `codeSent: false`, geen 429. `codeSent` staat alleen bij de mailmethode.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.
@@ -107,6 +117,15 @@ Geef de methodes met een challenge (`completeWithCode`, `resendCode`, `startSetu
 challenge van een ander type wordt dan geweigerd vóór er iets gebeurt: er gaat geen code op en er wordt geen methode
 bevestigd. De routes van `AuthController` geven `TwoFactorOwnerType::USER` mee; een challenge van een super-admin
 krijgt daar 401.
+
+## Super-admins
+
+2FA voor super-admins gaat alleen via de services (`TwoFactorLoginService`, `TwoFactorSetupService`). De form-login
+van de bundle, `/super-admin/login` (`SuperAdminLoginController`), dwingt de modus niet af: een super-admin komt daar
+binnen met alleen een wachtwoord, ook bij `required`. Een project dat super-admins op `required` zet, mag die login dus
+niet importeren; het bouwt een eigen login die na het wachtwoord `TwoFactorLoginService::startAfterPassword()` aanroept
+en de challenge-methodes met `TwoFactorOwnerType::SUPER_ADMIN` (zie hierboven). De routes onder `/api/auth/2fa/*`
+zijn alleen voor gebruikers.
 
 ## Resetten
 

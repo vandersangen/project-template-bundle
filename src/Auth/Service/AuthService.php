@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 use SensitiveParameter;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorLoginStepType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
@@ -78,7 +79,7 @@ class AuthService
      */
     public function verifyTwoFactor(string $challenge, #[SensitiveParameter] string $code): ?array
     {
-        $subject = $this->twoFactorLoginService->completeWithCode($challenge, $code);
+        $subject = $this->twoFactorLoginService->completeWithCode($challenge, $code, TwoFactorOwnerType::USER);
 
         if (!$subject instanceof User) {
             return null;
@@ -101,7 +102,7 @@ class AuthService
      */
     public function resendTwoFactorCode(string $challenge): void
     {
-        $this->twoFactorLoginService->resendCode($challenge);
+        $this->twoFactorLoginService->resendCode($challenge, TwoFactorOwnerType::USER);
     }
 
     /**
@@ -122,7 +123,11 @@ class AuthService
      */
     public function startTwoFactorSetup(string $challenge, TwoFactorMethodType $method): TwoFactorSetupStart
     {
-        return $this->twoFactorLoginService->startSetupWithChallenge($challenge, $method);
+        return $this->twoFactorLoginService->startSetupWithChallenge(
+            $challenge,
+            $method,
+            TwoFactorOwnerType::USER,
+        );
     }
 
     /**
@@ -141,7 +146,11 @@ class AuthService
      */
     public function confirmTwoFactorSetup(string $challenge, #[SensitiveParameter] string $code): ?array
     {
-        $confirmed = $this->twoFactorLoginService->confirmSetupWithChallenge($challenge, $code);
+        $confirmed = $this->twoFactorLoginService->confirmSetupWithChallenge(
+            $challenge,
+            $code,
+            TwoFactorOwnerType::USER,
+        );
 
         if (!$confirmed['subject'] instanceof User) {
             return null;

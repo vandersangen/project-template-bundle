@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 use SensitiveParameter;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMode;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
@@ -93,14 +94,20 @@ readonly class TwoFactorLoginService
     /**
      * Completes a login with a TOTP code, a code by mail or a backup code; a used backup code is removed.
      *
-     * @param string $challenge The login challenge.
-     * @param string $code      The code as typed.
+     * @param string                  $challenge The login challenge.
+     * @param string                  $code      The code as typed.
+     * @param TwoFactorOwnerType|null $ownerType The owner type the caller signs in; a challenge of another type is
+     *                                           refused before the code is checked, so no code is spent. Null
+     *                                           accepts both.
      *
      * @return TwoFactorSubject|null The account that signed in, or null when the challenge or the code is invalid.
      */
-    public function completeWithCode(string $challenge, #[SensitiveParameter] string $code): ?TwoFactorSubject
-    {
-        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN);
+    public function completeWithCode(
+        string $challenge,
+        #[SensitiveParameter] string $code,
+        ?TwoFactorOwnerType $ownerType = null,
+    ): ?TwoFactorSubject {
+        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN, $ownerType);
 
         if ($subject === null) {
             return null;
@@ -118,7 +125,9 @@ readonly class TwoFactorLoginService
     /**
      * Mails a new login code to the account of a login challenge.
      *
-     * @param string $challenge The login challenge.
+     * @param string                  $challenge The login challenge.
+     * @param TwoFactorOwnerType|null $ownerType The owner type the caller signs in; a challenge of another type is
+     *                                           invalid. Null accepts both.
      *
      * @throws InvalidTwoFactorChallengeException  When the challenge is invalid.
      * @throws NoEmailTwoFactorMethodException     When the account's confirmed method is not the method by mail.
@@ -127,9 +136,9 @@ readonly class TwoFactorLoginService
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
      */
-    public function resendCode(string $challenge): void
+    public function resendCode(string $challenge, ?TwoFactorOwnerType $ownerType = null): void
     {
-        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN)
+        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN, $ownerType)
             ?? throw new InvalidTwoFactorChallengeException();
 
         $this->sendLoginCodeByMail($subject);
@@ -161,8 +170,10 @@ readonly class TwoFactorLoginService
     /**
      * Starts setting up a method for the account of a setup challenge.
      *
-     * @param string              $challenge The setup challenge.
-     * @param TwoFactorMethodType $method    The method to set up.
+     * @param string                  $challenge The setup challenge.
+     * @param TwoFactorMethodType     $method    The method to set up.
+     * @param TwoFactorOwnerType|null $ownerType The owner type the caller signs in; a challenge of another type is
+     *                                           invalid. Null accepts both.
      *
      * @return TwoFactorSetupStart What the account needs to confirm the setup.
      *
@@ -174,9 +185,12 @@ readonly class TwoFactorLoginService
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
      */
-    public function startSetupWithChallenge(string $challenge, TwoFactorMethodType $method): TwoFactorSetupStart
-    {
-        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::SETUP)
+    public function startSetupWithChallenge(
+        string $challenge,
+        TwoFactorMethodType $method,
+        ?TwoFactorOwnerType $ownerType = null,
+    ): TwoFactorSetupStart {
+        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::SETUP, $ownerType)
             ?? throw new InvalidTwoFactorChallengeException();
 
         return $this->setupService->startSetup($subject, $method);
@@ -185,8 +199,11 @@ readonly class TwoFactorLoginService
     /**
      * Confirms the setup started with a setup challenge; the login is then complete.
      *
-     * @param string $challenge The setup challenge.
-     * @param string $code      A TOTP code, or the setup code from the mail.
+     * @param string                  $challenge The setup challenge.
+     * @param string                  $code      A TOTP code, or the setup code from the mail.
+     * @param TwoFactorOwnerType|null $ownerType The owner type the caller signs in; a challenge of another type is
+     *                                           invalid before the code is checked, so nothing is confirmed. Null
+     *                                           accepts both.
      *
      * @return array{subject: TwoFactorSubject, backupCodes: list<string>} The account and its plain backup codes.
      *
@@ -195,9 +212,12 @@ readonly class TwoFactorLoginService
      * @throws TwoFactorSetupNotStartedException  When no setup was started.
      * @throws InvalidTwoFactorCodeException      When the code is wrong.
      */
-    public function confirmSetupWithChallenge(string $challenge, #[SensitiveParameter] string $code): array
-    {
-        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::SETUP)
+    public function confirmSetupWithChallenge(
+        string $challenge,
+        #[SensitiveParameter] string $code,
+        ?TwoFactorOwnerType $ownerType = null,
+    ): array {
+        $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::SETUP, $ownerType)
             ?? throw new InvalidTwoFactorChallengeException();
 
         $backupCodes = $this->setupService->confirmSetup($subject, $code);
@@ -245,16 +265,25 @@ readonly class TwoFactorLoginService
     }
 
     /**
-     * @param string           $challenge The challenge as handed back by the client.
-     * @param TwoFactorPurpose $purpose   The purpose the caller accepts.
+     * @param string                  $challenge The challenge as handed back by the client.
+     * @param TwoFactorPurpose        $purpose   The purpose the caller accepts.
+     * @param TwoFactorOwnerType|null $ownerType The owner type the caller accepts, or null for both.
      *
-     * @return TwoFactorSubject|null The account, or null when the challenge is invalid or its account is gone.
+     * @return TwoFactorSubject|null The account, or null when the challenge is invalid, of another owner type, or
+     *                               its account is gone.
      */
-    private function findSubjectOfChallenge(string $challenge, TwoFactorPurpose $purpose): ?TwoFactorSubject
-    {
+    private function findSubjectOfChallenge(
+        string $challenge,
+        TwoFactorPurpose $purpose,
+        ?TwoFactorOwnerType $ownerType,
+    ): ?TwoFactorSubject {
         $claim = $this->challengeService->resolve($challenge, $purpose);
 
         if ($claim === null) {
+            return null;
+        }
+
+        if ($ownerType !== null && $claim->ownerType !== $ownerType) {
             return null;
         }
 

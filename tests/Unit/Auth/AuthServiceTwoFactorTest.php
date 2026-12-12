@@ -8,6 +8,7 @@ use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
 use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorLoginStep;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
@@ -125,7 +126,9 @@ class AuthServiceTwoFactorTest extends TestCase
 
     public function testVerifiedCodeGivesAToken(): void
     {
-        $this->loginService->method('completeWithCode')->with('login-challenge', '123456')->willReturn($this->user);
+        $this->loginService->method('completeWithCode')
+            ->with('login-challenge', '123456', TwoFactorOwnerType::USER)
+            ->willReturn($this->user);
 
         $result = $this->authService($this->jwtManager('jwt-ok'))->verifyTwoFactor('login-challenge', '123456');
 
@@ -149,7 +152,7 @@ class AuthServiceTwoFactorTest extends TestCase
     public function testConfirmedSetupGivesATokenAndTheBackupCodes(): void
     {
         $this->loginService->method('confirmSetupWithChallenge')
-            ->with('setup-challenge', '123456')
+            ->with('setup-challenge', '123456', TwoFactorOwnerType::USER)
             ->willReturn(['subject' => $this->user, 'backupCodes' => ['aaaaa-bbbbb']]);
 
         $authService = $this->authService($this->jwtManager('jwt-setup'));

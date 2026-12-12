@@ -97,6 +97,12 @@ Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aa
 2. `completeWithCode($challenge, $code)` geeft het `TwoFactorSubject` terug, of `null`; geef dan het eigen token uit.
 3. Verder: `resendCode()`, `sendLoginCodeByMail()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`.
 
+Geef de methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,
+`confirmSetupWithChallenge`) als laatste argument het `TwoFactorOwnerType` mee dat de eigen login aanmeldt. Een
+challenge van een ander type wordt dan geweigerd vóór er iets gebeurt: er gaat geen code op en er wordt geen methode
+bevestigd. De routes van `AuthController` geven `TwoFactorOwnerType::USER` mee; een challenge van een super-admin
+krijgt daar 401.
+
 ## Resetten
 
 Een account dat zijn tweede factor kwijt is, gaat uit met:

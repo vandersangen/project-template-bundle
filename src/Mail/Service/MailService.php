@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Mail\Service;
 
+use DateTimeImmutable;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use Symfony\Component\Mailer\MailerInterface;
 use VanDerSangen\ProjectTemplateBundle\Mail\Entity\Mail;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
@@ -17,6 +20,8 @@ class MailService
         private readonly QueueService $queueService,
         private readonly MailRepository $mailRepository,
         private readonly string $senderEmail,
+        private readonly MailerInterface $mailer,
+        private readonly MailEmailFactory $mailEmailFactory,
     ) {
     }
 
@@ -82,6 +87,38 @@ class MailService
     public function send(Mail $mail): void
     {
         $this->queueService->dispatch(new SendMailMessage($mail->getId()));
+    }
+
+    /**
+     * Sends a mail at once, not through the queue, for mails that cannot wait (a login code). The mail is stored
+     * with $storedBody, so a secret in $body never lands readable in the database.
+     *
+     * @param string             $title
+     * @param string             $body       The HTML that is actually sent.
+     * @param array<int, string> $receiver
+     * @param string             $storedBody The HTML kept in the mails table.
+     *
+     * @throws TransportExceptionInterface When the mailer cannot send; the mail is then marked failed.
+     */
+    public function sendNow(string $title, string $body, array $receiver, string $storedBody): Mail
+    {
+        $mail = $this->createMail($title, $storedBody, $receiver);
+        $email = $this->mailEmailFactory->createEmail($mail, $body);
+
+        try {
+            $this->mailer->send($email);
+        } catch (TransportExceptionInterface $exception) {
+            $mail->setStatus(MailStatus::FAILED);
+            $this->mailRepository->save($mail, true);
+
+            throw $exception;
+        }
+
+        $mail->setStatus(MailStatus::SENT);
+        $mail->setSentAt(new DateTimeImmutable());
+        $this->mailRepository->save($mail, true);
+
+        return $mail;
     }
 
     /**

@@ -7,6 +7,8 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Mail;
 use VanDerSangen\ProjectTemplateBundle\Mail\Entity\Mail;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
+use Symfony\Component\Mailer\MailerInterface;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
 use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService;
 use VanDerSangen\ProjectTemplateBundle\Mail\Template\DefaultMailTemplate;
 use VanDerSangen\ProjectTemplateBundle\Queue\Message\SendMailMessage;
@@ -27,7 +29,9 @@ class MailServiceTest extends TestCase
         $this->mailService = new MailService(
             $this->queueService,
             $this->mailRepository,
-            'noreply@example.com'
+            'noreply@example.com',
+            $this->createMock(MailerInterface::class),
+            new MailEmailFactory(),
         );
     }
 

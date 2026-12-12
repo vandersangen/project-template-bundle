@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Queue;
 use VanDerSangen\ProjectTemplateBundle\Mail\Entity\Mail;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
 use VanDerSangen\ProjectTemplateBundle\Queue\Handler\AsyncMessageHandlerInterface;
 use VanDerSangen\ProjectTemplateBundle\Queue\Handler\SendMailMessageHandler;
 use VanDerSangen\ProjectTemplateBundle\Queue\Message\SendMailMessage;
@@ -24,7 +25,7 @@ class SendMailMessageHandlerTest extends TestCase
     {
         $this->mailer = $this->createMock(MailerInterface::class);
         $this->mailRepository = $this->createMock(MailRepository::class);
-        $this->handler = new SendMailMessageHandler($this->mailer, $this->mailRepository);
+        $this->handler = new SendMailMessageHandler($this->mailer, $this->mailRepository, new MailEmailFactory());
     }
 
     public function testImplementsAsyncMessageHandlerInterface(): void

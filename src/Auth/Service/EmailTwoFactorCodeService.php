@@ -74,7 +74,13 @@ final readonly class EmailTwoFactorCodeService
         $settings = $this->policyService->emailCodeSettings();
         $now = $this->clock->now();
 
-        $this->refuseWhenResentTooSoon($subject, $purpose, $settings['resend_after_seconds'], $now);
+        $this->refuseWhenResentTooSoon(
+            $subject,
+            $purpose,
+            $settings['resend_after_seconds'],
+            $settings['max_attempts'],
+            $now,
+        );
         $this->refuseWhenHourlyLimitReached($subject, $settings['max_per_hour'], $now);
 
         $this->codeRepository->removeCodesOfOlderThan($subject, $now->modify(self::KEEP_CODES_FOR));
@@ -158,22 +164,31 @@ final readonly class EmailTwoFactorCodeService
     }
 
     /**
+     * The wait counts only while the previous code can still be used: after it was used, expired or ran out of
+     * attempts, a new one may be sent at once (the hourly limit still counts it).
+     *
      * @param TwoFactorSubject  $subject            The account.
      * @param TwoFactorPurpose  $purpose            What the code is for.
-     * @param int               $resendAfterSeconds How long after a code a new one may be sent.
+     * @param int               $resendAfterSeconds How long after a usable code a new one may be sent.
+     * @param int               $maxAttempts        How many attempts a code allows.
      * @param DateTimeImmutable $now                The current time.
      *
-     * @throws TwoFactorCodeResendTooSoonException When the previous code of the purpose is younger than allowed.
+     * @throws TwoFactorCodeResendTooSoonException When the previous usable code of the purpose is younger than allowed.
      */
     private function refuseWhenResentTooSoon(
         TwoFactorSubject $subject,
         TwoFactorPurpose $purpose,
         int $resendAfterSeconds,
+        int $maxAttempts,
         DateTimeImmutable $now,
     ): void {
         $previousCode = $this->codeRepository->findLatestCodeOf($subject, $purpose);
 
         if ($previousCode === null) {
+            return;
+        }
+
+        if (!$this->codeRepository->isUsable($previousCode, $maxAttempts, $now)) {
             return;
         }
 

@@ -147,6 +147,27 @@ class TwoFactorCodeRepository extends ServiceEntityRepository
     }
 
     /**
+     * Asks the database, not the entity in memory, whose attempts and use are changed by single statements.
+     *
+     * @param TwoFactorCode     $code        The code.
+     * @param int               $maxAttempts How many attempts a code allows.
+     * @param DateTimeImmutable $now         The current time.
+     *
+     * @return bool Whether the code can still be used: unused, unexpired and with attempts left.
+     */
+    public function isUsable(TwoFactorCode $code, int $maxAttempts, DateTimeImmutable $now): bool
+    {
+        $usableRows = $this->getEntityManager()->getConnection()->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_codes
+             WHERE id = :id AND used_at IS NULL AND attempts < :maxAttempts AND expires_at > :now',
+            ['id' => $code->getId(), 'maxAttempts' => $maxAttempts, 'now' => $now],
+            ['id' => Types::INTEGER, 'maxAttempts' => Types::INTEGER, 'now' => Types::DATETIME_IMMUTABLE],
+        );
+
+        return (int) $usableRows === 1;
+    }
+
+    /**
      * Marks the code used in a single statement, so only one of parallel requests with the right code succeeds.
      *
      * @param TwoFactorCode     $code The code that was typed correctly.

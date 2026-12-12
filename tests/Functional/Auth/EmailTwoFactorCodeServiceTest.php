@@ -271,6 +271,55 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->assertCount(1, $this->sentEmails);
     }
 
+    public function testResendWithinIntervalIsAllowedOnceThePreviousCodeIsUsed(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $this->codeFromLastMail()));
+        $this->clock->sleep(10);
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertCount(2, $this->sentEmails);
+    }
+
+    public function testResendWithinIntervalIsAllowedOnceThePreviousCodeHasNoAttemptsLeft(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $wrong = $code === '000000' ? '111111' : '000000';
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $service->verifyCode($user, TwoFactorPurpose::LOGIN, $wrong);
+        }
+
+        $this->clock->sleep(10);
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertCount(2, $this->sentEmails);
+    }
+
+    public function testUsedCodesStillCountTowardsTheHourlyLimit(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        for ($sent = 1; $sent <= 5; $sent++) {
+            $service->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $this->codeFromLastMail()));
+            $this->clock->sleep(1);
+        }
+
+        $this->expectException(TooManyTwoFactorCodesException::class);
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+    }
+
     public function testSixthCodeWithinTheHourThrows(): void
     {
         $user = $this->createUser();

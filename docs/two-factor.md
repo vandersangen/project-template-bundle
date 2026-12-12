@@ -19,8 +19,8 @@ project_template:
             length: 6                 # 6 tot en met 9 cijfers
             valid_minutes: 10
             max_attempts: 5           # pogingen per code
-            resend_after_seconds: 60  # minimale tijd tussen twee codes
-            max_per_hour: 5           # codes per account per uur
+            resend_after_seconds: 60  # minimale tijd na een code die nog bruikbaar is
+            max_per_hour: 5           # codes per account per uur, ook gebruikte en verlopen
 ```
 
 Zonder config bestaat er één type `default` met modus `optional`; de `email_code`-waarden hierboven zijn de standaard.
@@ -95,8 +95,9 @@ Foutantwoorden:
 
 ### Gedrag bij inloggen
 
-- Binnen `resend_after_seconds` na een eerdere code stuurt een nieuwe login geen nieuwe code: het antwoord heeft
-  `codeSent: false` (de eerdere code of een backup-code werkt nog). Hetzelfde bij het uurlimiet: de login geeft dan de
+- Binnen `resend_after_seconds` na een eerdere code die nog bruikbaar is (niet gebruikt, niet verlopen, pogingen
+  niet op) stuurt een nieuwe login geen nieuwe code: het antwoord heeft `codeSent: false` (de eerdere code of een
+  backup-code werkt nog). Is de eerdere code niet meer bruikbaar, dan gaat er meteen een nieuwe. Hetzelfde bij het uurlimiet: de login geeft dan de
   challenge met `codeSent: false`, geen 429. Ook als de mail niet weg kan (geen 503) of het account geen mailadres
   heeft (geen 422) gaat de login door met `codeSent: false`: een backup-code werkt, en `/api/auth/2fa/resend` kan het
   later opnieuw proberen. `codeSent` staat alleen bij de mailmethode.

@@ -1,0 +1,378 @@
+<?php
+
+declare(strict_types=1);
+
+namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Auth;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\ORM\EntityManagerInterface;
+use LogicException;
+use OTPHP\TOTP;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mime\Email;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\EmailTwoFactorCodeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorResetService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSubjectService;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface;
+use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService;
+use VanDerSangen\ProjectTemplateBundle\Queue\Service\QueueService;
+use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
+use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser;
+use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
+
+class TwoFactorSetupServiceTest extends KernelTestCase
+{
+    private EntityManagerInterface $entityManager;
+    private Connection $connection;
+    private TwoFactorMethodRepository $methodRepository;
+    private TwoFactorCodeRepository $codeRepository;
+    private MockClock $clock;
+    private TotpService $totpService;
+    private EmailTwoFactorCodeService $emailCodeService;
+
+    /**
+     * @var list<Email>
+     */
+    private array $sentEmails = [];
+
+    /**
+     * @var list<int>
+     */
+    private array $userIds = [];
+
+    /**
+     * @var list<int>
+     */
+    private array $superAdminUserIds = [];
+
+    protected function setUp(): void
+    {
+        self::bootKernel();
+        $container = static::getContainer();
+
+        $this->entityManager = $container->get(EntityManagerInterface::class);
+        $this->connection = $this->entityManager->getConnection();
+        $this->methodRepository = $container->get(TwoFactorMethodRepository::class);
+        $this->codeRepository = $container->get(TwoFactorCodeRepository::class);
+        $this->clock = new MockClock('2026-12-12 10:00:00');
+
+        $credentialEncryptor = new CredentialEncryptor('two-factor-setup-test-secret');
+        $this->totpService = new TotpService($credentialEncryptor);
+        $this->emailCodeService = $this->emailCodeService($credentialEncryptor, $container->get(MailRepository::class));
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->userIds as $userId) {
+            $this->connection->executeStatement('DELETE FROM users WHERE id = ?', [$userId]);
+        }
+
+        foreach ($this->superAdminUserIds as $superAdminUserId) {
+            $this->connection->executeStatement('DELETE FROM super_admin_users WHERE id = ?', [$superAdminUserId]);
+        }
+
+        parent::tearDown();
+    }
+
+    public function testTotpSetupConfirmedWithACurrentCodeGivesEightBackupCodes(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $start = $service->startSetup($user, TwoFactorMethodType::TOTP);
+
+        $this->assertSame(TwoFactorMethodType::TOTP, $start->method);
+        $this->assertNotNull($start->secret);
+        $this->assertStringStartsWith('otpauth://totp/', (string) $start->otpauthUri);
+        $this->assertStringContainsString('Test%20Issuer', (string) $start->otpauthUri);
+        $this->assertNull($service->findConfirmedMethodOf($user));
+
+        $backupCodes = $service->confirmSetup($user, TOTP::createFromSecret($start->secret)->now());
+
+        $this->assertCount(8, $backupCodes);
+        $method = $service->findConfirmedMethodOf($user);
+        $this->assertNotNull($method);
+        $this->assertSame(TwoFactorMethodType::TOTP, $method->getMethod());
+        $this->assertCount(8, $method->getBackupCodes() ?? []);
+    }
+
+    public function testEmailSetupConfirmedWithTheMailedCode(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $start = $service->startSetup($user, TwoFactorMethodType::EMAIL);
+
+        $this->assertSame(TwoFactorMethodType::EMAIL, $start->method);
+        $this->assertNull($start->secret);
+        $this->assertNull($start->otpauthUri);
+        $this->assertCount(1, $this->sentEmails);
+        $this->assertNotNull($this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::SETUP));
+
+        $backupCodes = $service->confirmSetup($user, $this->codeFromLastMail());
+
+        $this->assertCount(8, $backupCodes);
+        $this->assertSame(TwoFactorMethodType::EMAIL, $service->findConfirmedMethodOf($user)?->getMethod());
+    }
+
+    public function testEmailSetupWithoutAnAddressThrowsAndStoresNothing(): void
+    {
+        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+
+        try {
+            $this->service()->startSetup($superAdminUser, TwoFactorMethodType::EMAIL);
+            $this->fail('Expected a NoTwoFactorEmailAddressException.');
+        } catch (NoTwoFactorEmailAddressException) {
+            $this->assertNull($this->methodRepository->findMethodOf($superAdminUser));
+        }
+    }
+
+    public function testWrongCodeOnConfirmThrowsAndLeavesTheMethodUnconfirmed(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->startSetup($user, TwoFactorMethodType::TOTP);
+
+        try {
+            $service->confirmSetup($user, 'abcdef');
+            $this->fail('Expected an InvalidTwoFactorCodeException.');
+        } catch (InvalidTwoFactorCodeException) {
+            $this->assertNull($service->findConfirmedMethodOf($user));
+        }
+    }
+
+    public function testConfirmWithoutAStartedSetupThrows(): void
+    {
+        $this->expectException(TwoFactorSetupNotStartedException::class);
+
+        $this->service()->confirmSetup($this->createUser(), '123456');
+    }
+
+    public function testStartWhileAMethodIsConfirmedThrows(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $this->enrollTotp($service, $user);
+
+        $this->expectException(LogicException::class);
+
+        $service->startSetup($user, TwoFactorMethodType::EMAIL);
+    }
+
+    public function testStartingAgainReplacesAnUnconfirmedMethod(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->startSetup($user, TwoFactorMethodType::TOTP);
+
+        $service->startSetup($user, TwoFactorMethodType::EMAIL);
+
+        $this->assertSame(TwoFactorMethodType::EMAIL, $this->methodRepository->findMethodOf($user)?->getMethod());
+        $this->assertSame(1, (int) $this->connection->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_methods WHERE user_id = ?',
+            [$user->getId()],
+        ));
+    }
+
+    public function testDisableWithABackupCodeRemovesTheMethod(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
+
+        $this->assertFalse($service->disable($user, 'zzzzz-zzzzz'));
+        $this->assertNotNull($service->findConfirmedMethodOf($user));
+
+        $this->assertTrue($service->disable($user, $backupCodes[0]));
+        $this->assertNull($this->methodRepository->findMethodOf($user));
+    }
+
+    public function testDisableTotpWithACurrentCode(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $secret = $this->enrollTotp($service, $user)['secret'];
+
+        $this->assertTrue($service->disable($user, TOTP::createFromSecret($secret)->now()));
+        $this->assertNull($this->methodRepository->findMethodOf($user));
+    }
+
+    public function testDisableEmailNeedsALoginCodeNotASetupCode(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->startSetup($user, TwoFactorMethodType::EMAIL);
+        $service->confirmSetup($user, $this->codeFromLastMail());
+
+        $this->clock->sleep(61);
+        $this->emailCodeService->sendCode($user, TwoFactorPurpose::SETUP);
+        $this->assertFalse($service->disable($user, $this->codeFromLastMail()));
+
+        $this->emailCodeService->sendCode($user, TwoFactorPurpose::LOGIN);
+        $this->assertTrue($service->disable($user, $this->codeFromLastMail()));
+        $this->assertNull($this->methodRepository->findMethodOf($user));
+    }
+
+    public function testDisableWithoutAConfirmedMethodReturnsFalse(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $start = $service->startSetup($user, TwoFactorMethodType::TOTP);
+
+        $this->assertFalse($service->disable($user, TOTP::createFromSecret((string) $start->secret)->now()));
+    }
+
+    public function testResetRemovesMethodAndCodes(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->startSetup($user, TwoFactorMethodType::EMAIL);
+        $service->confirmSetup($user, $this->codeFromLastMail());
+        $this->emailCodeService->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->resetService()->resetTwoFactorOf($user);
+
+        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertSame(0, $this->codeRepository->countCodesOfSince($user, $this->clock->now()->modify('-1 year')));
+    }
+
+    public function testSubjectServiceFindsBothOwnerTypes(): void
+    {
+        $user = $this->createUser();
+        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+        $subjectService = static::getContainer()->get(TwoFactorSubjectService::class);
+
+        $this->assertSame($user, $subjectService->findSubject(TwoFactorOwnerType::USER, (int) $user->getId()));
+        $this->assertSame(
+            $superAdminUser,
+            $subjectService->findSubject(TwoFactorOwnerType::SUPER_ADMIN, (int) $superAdminUser->getId()),
+        );
+        $this->assertNull($subjectService->findSubject(TwoFactorOwnerType::USER, PHP_INT_MAX));
+    }
+
+    /**
+     * @param TwoFactorSetupService $service The service under test.
+     * @param User                  $user    The user to enroll.
+     *
+     * @return array{secret: string, backupCodes: list<string>} The TOTP secret and the backup codes.
+     */
+    private function enrollTotp(TwoFactorSetupService $service, User $user): array
+    {
+        $secret = (string) $service->startSetup($user, TwoFactorMethodType::TOTP)->secret;
+        $backupCodes = $service->confirmSetup($user, TOTP::createFromSecret($secret)->now());
+
+        return ['secret' => $secret, 'backupCodes' => $backupCodes];
+    }
+
+    private function service(): TwoFactorSetupService
+    {
+        return new TwoFactorSetupService(
+            $this->methodRepository,
+            $this->totpService,
+            $this->emailCodeService,
+            $this->resetService(),
+            'Test Issuer',
+        );
+    }
+
+    private function resetService(): TwoFactorResetService
+    {
+        return new TwoFactorResetService($this->methodRepository, $this->codeRepository);
+    }
+
+    /**
+     * @param CredentialEncryptor $credentialEncryptor Makes the keyed hash of a code.
+     * @param MailRepository      $mailRepository      Stores the sent mails.
+     */
+    private function emailCodeService(
+        CredentialEncryptor $credentialEncryptor,
+        MailRepository $mailRepository,
+    ): EmailTwoFactorCodeService {
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->method('send')->willReturnCallback(function (Email $email): void {
+            $this->sentEmails[] = $email;
+        });
+
+        $mailService = new MailService(
+            $this->createMock(QueueService::class),
+            $mailRepository,
+            'noreply@example.com',
+            $mailer,
+            new MailEmailFactory(),
+        );
+
+        $policyService = new TwoFactorPolicyService(
+            $this->createMock(TwoFactorUserTypeResolverInterface::class),
+            ['default' => ['mode' => 'optional']],
+            [
+                'length' => 6,
+                'valid_minutes' => 10,
+                'max_attempts' => 5,
+                'resend_after_seconds' => 60,
+                'max_per_hour' => 5,
+            ],
+        );
+
+        return new EmailTwoFactorCodeService(
+            $this->codeRepository,
+            $policyService,
+            $credentialEncryptor,
+            $mailService,
+            new DefaultTwoFactorCodeMailRenderer(),
+            $this->clock,
+        );
+    }
+
+    private function codeFromLastMail(): string
+    {
+        $email = $this->sentEmails[array_key_last($this->sentEmails)];
+        $matched = preg_match('/class="code">\s*(\d+)\s*</', (string) $email->getHtmlBody(), $matches);
+        $this->assertSame(1, $matched, 'The mail shows no code.');
+
+        return $matches[1];
+    }
+
+    private function createUser(): User
+    {
+        $user = new User();
+        $user->setEmail(sprintf('two-factor-setup-%s@example.com', uniqid('', true)));
+        $user->setPassword('hash');
+        $user->setFirstName('Two');
+        $user->setLastName('Factor');
+
+        $this->entityManager->persist($user);
+        $this->entityManager->flush();
+        $this->userIds[] = (int) $user->getId();
+
+        return $user;
+    }
+
+    private function createSuperAdminUserWithoutEmail(): SuperAdminUser
+    {
+        $superAdminUser = new SuperAdminUser();
+        $superAdminUser->setUsername(sprintf('setup-no-email-%s', uniqid()));
+        $superAdminUser->setPassword('hash');
+
+        $this->entityManager->persist($superAdminUser);
+        $this->entityManager->flush();
+        $this->superAdminUserIds[] = (int) $superAdminUser->getId();
+
+        return $superAdminUser;
+    }
+}

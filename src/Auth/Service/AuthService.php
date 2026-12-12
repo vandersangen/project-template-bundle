@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 use SensitiveParameter;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
@@ -22,6 +23,7 @@ class AuthService
         private readonly TotpService $totpService,
         private readonly TwoFactorChallengeService $challengeService,
         private readonly TwoFactorMethodRepository $twoFactorMethodRepository,
+        private readonly TwoFactorSubjectService $subjectService,
     ) {
     }
 
@@ -44,7 +46,7 @@ class AuthService
         if ($this->findConfirmedTotpMethodOf($user) !== null) {
             return [
                 'twoFactorRequired' => true,
-                'challenge' => $this->challengeService->mint((int) $user->getId()),
+                'challenge' => $this->challengeService->mint($user, TwoFactorPurpose::LOGIN),
             ];
         }
 
@@ -58,13 +60,13 @@ class AuthService
      */
     public function verifyTwoFactor(string $challenge, #[SensitiveParameter] string $code): ?array
     {
-        $userId = $this->challengeService->resolveUserId($challenge);
-        if ($userId === null) {
+        $claim = $this->challengeService->resolve($challenge, TwoFactorPurpose::LOGIN);
+        if ($claim === null) {
             return null;
         }
 
-        $user = $this->userService->findById($userId);
-        if (!$user) {
+        $user = $this->subjectService->findSubject($claim->ownerType, $claim->ownerId);
+        if (!$user instanceof User) {
             return null;
         }
 

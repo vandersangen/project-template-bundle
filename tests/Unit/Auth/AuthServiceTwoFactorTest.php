@@ -9,14 +9,19 @@ use OTPHP\TOTP;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
+use Symfony\Component\Clock\NativeClock;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSubjectService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
+use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Repository\SuperAdminUserRepository;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 
@@ -34,7 +39,7 @@ class AuthServiceTwoFactorTest extends TestCase
     {
         $encryptor = new CredentialEncryptor('test-secret');
         $this->totpService = new TotpService($encryptor);
-        $this->challengeService = new TwoFactorChallengeService($encryptor);
+        $this->challengeService = new TwoFactorChallengeService($encryptor, new NativeClock());
         $this->plainSecret = $this->totpService->generateSecret();
     }
 
@@ -59,8 +64,10 @@ class AuthServiceTwoFactorTest extends TestCase
         $this->assertTrue($result['twoFactorRequired']);
         $this->assertArrayHasKey('challenge', $result);
         $this->assertArrayNotHasKey('token', $result);
-        // The challenge must resolve back to this user.
-        $this->assertSame(self::USER_ID, $this->challengeService->resolveUserId($result['challenge']));
+        // The challenge must resolve back to this user, for a login only.
+        $claim = $this->challengeService->resolve($result['challenge'], TwoFactorPurpose::LOGIN);
+        $this->assertSame(TwoFactorOwnerType::USER, $claim?->ownerType);
+        $this->assertSame(self::USER_ID, $claim->ownerId);
     }
 
     public function testLoginWithWrongPasswordReturnsNull(): void
@@ -78,7 +85,7 @@ class AuthServiceTwoFactorTest extends TestCase
         $methodRepository->expects($this->never())->method('save');
         $auth = $this->authService($this->userService($user), $this->jwtManager('jwt-ok'), $methodRepository);
 
-        $challenge = $this->challengeService->mint(self::USER_ID);
+        $challenge = $this->challengeService->mint($user, TwoFactorPurpose::LOGIN);
         $code = TOTP::createFromSecret($this->plainSecret)->now();
 
         $result = $auth->verifyTwoFactor($challenge, $code);
@@ -103,7 +110,7 @@ class AuthServiceTwoFactorTest extends TestCase
         $user = $this->makeUser(twoFactor: true);
         $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
 
-        $challenge = $this->challengeService->mint(self::USER_ID);
+        $challenge = $this->challengeService->mint($user, TwoFactorPurpose::LOGIN);
 
         $this->assertNull($auth->verifyTwoFactor($challenge, '000000'));
     }
@@ -121,7 +128,7 @@ class AuthServiceTwoFactorTest extends TestCase
             ));
 
         $auth = $this->authService($this->userService($user), $this->jwtManager('jwt-backup'), $methodRepository);
-        $challenge = $this->challengeService->mint(self::USER_ID);
+        $challenge = $this->challengeService->mint($user, TwoFactorPurpose::LOGIN);
 
         $result = $auth->verifyTwoFactor($challenge, $codes['plain'][0]);
 
@@ -133,7 +140,7 @@ class AuthServiceTwoFactorTest extends TestCase
         $user = $this->makeUser(twoFactor: false);
         $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
 
-        $challenge = $this->challengeService->mint(self::USER_ID);
+        $challenge = $this->challengeService->mint($user, TwoFactorPurpose::LOGIN);
         $code = TOTP::createFromSecret($this->plainSecret)->now();
 
         $this->assertNull($auth->verifyTwoFactor($challenge, $code));
@@ -211,6 +218,7 @@ class AuthServiceTwoFactorTest extends TestCase
             $this->totpService,
             $this->challengeService,
             $methodRepository ?? $this->methodRepository(),
+            new TwoFactorSubjectService($userService, $this->createMock(SuperAdminUserRepository::class)),
         );
     }
 }

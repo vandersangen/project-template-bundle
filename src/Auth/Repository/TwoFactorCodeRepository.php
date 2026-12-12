@@ -101,6 +101,47 @@ class TwoFactorCodeRepository extends ServiceEntityRepository
     }
 
     /**
+     * Counts one attempt on the code in a single statement, so parallel requests cannot read the same count: only an
+     * attempt that the database lets through may compare the code.
+     *
+     * @param TwoFactorCode     $code        The code to try.
+     * @param int               $maxAttempts How many attempts a code allows.
+     * @param DateTimeImmutable $now         The current time.
+     *
+     * @return bool Whether the attempt was claimed: the code was unused, unexpired and had attempts left.
+     */
+    public function claimAttemptOn(TwoFactorCode $code, int $maxAttempts, DateTimeImmutable $now): bool
+    {
+        $claimedRows = $this->getEntityManager()->getConnection()->executeStatement(
+            'UPDATE two_factor_codes SET attempts = attempts + 1
+             WHERE id = :id AND used_at IS NULL AND attempts < :maxAttempts AND expires_at > :now',
+            ['id' => $code->getId(), 'maxAttempts' => $maxAttempts, 'now' => $now],
+            ['id' => Types::INTEGER, 'maxAttempts' => Types::INTEGER, 'now' => Types::DATETIME_IMMUTABLE],
+        );
+
+        return $claimedRows === 1;
+    }
+
+    /**
+     * Marks the code used in a single statement, so only one of parallel requests with the right code succeeds.
+     *
+     * @param TwoFactorCode     $code The code that was typed correctly.
+     * @param DateTimeImmutable $now  The current time.
+     *
+     * @return bool Whether this call used the code; false when it was used already.
+     */
+    public function markUsedOnce(TwoFactorCode $code, DateTimeImmutable $now): bool
+    {
+        $usedRows = $this->getEntityManager()->getConnection()->executeStatement(
+            'UPDATE two_factor_codes SET used_at = :now WHERE id = :id AND used_at IS NULL',
+            ['id' => $code->getId(), 'now' => $now],
+            ['id' => Types::INTEGER, 'now' => Types::DATETIME_IMMUTABLE],
+        );
+
+        return $usedRows === 1;
+    }
+
+    /**
      * @param TwoFactorCode $code The code to store.
      */
     public function save(TwoFactorCode $code): void

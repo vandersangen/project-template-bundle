@@ -88,8 +88,11 @@ final readonly class EmailTwoFactorCodeService
     }
 
     /**
-     * Checks a typed code against the newest code of the purpose. Spaces and dashes in the input are ignored. A wrong
-     * code counts as an attempt; a right one is used up.
+     * Checks a typed code against the newest code of the purpose. Spaces and dashes in the input are ignored.
+     *
+     * Every comparison first claims an attempt in the database, so parallel guesses cannot exceed max_attempts; the
+     * right code counts as an attempt too, but is then used up, so its count no longer matters. Of parallel requests
+     * with the right code, only the one that marks it used succeeds. Input that is not digits claims no attempt.
      *
      * @param TwoFactorSubject $subject The account that types the code.
      * @param TwoFactorPurpose $purpose What the code is for.
@@ -112,23 +115,21 @@ final readonly class EmailTwoFactorCodeService
         $now = $this->clock->now();
         $storedCode = $this->codeRepository->findLatestCodeOf($subject, $purpose);
 
-        if ($storedCode === null || !$storedCode->isUsable($now, $settings['max_attempts'])) {
+        if ($storedCode === null) {
+            return false;
+        }
+
+        if (!$this->codeRepository->claimAttemptOn($storedCode, $settings['max_attempts'], $now)) {
             return false;
         }
 
         $codeHash = $this->credentialEncryptor->keyedHash($normalisedCode, self::HASH_CONTEXT);
 
         if (!hash_equals($storedCode->getCodeHash(), $codeHash)) {
-            $storedCode->recordFailedAttempt();
-            $this->codeRepository->save($storedCode);
-
             return false;
         }
 
-        $storedCode->markUsed($now);
-        $this->codeRepository->save($storedCode);
-
-        return true;
+        return $this->codeRepository->markUsedOnce($storedCode, $now);
     }
 
     /**

@@ -164,6 +164,65 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
     }
 
+    public function testParallelRequestsWithTheRightCodeSucceedOnlyOnce(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $staleCode = $this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::LOGIN);
+        $this->assertNotNull($staleCode);
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+
+        $this->assertNull($staleCode->getUsedAt(), 'The entity in memory is stale, as in a parallel request.');
+        $this->assertFalse($this->codeRepository->markUsedOnce($staleCode, $this->clock->now()));
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+    }
+
+    public function testLastAttemptClaimedTwiceAllowsOneComparison(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $wrong = $code === '000000' ? '111111' : '000000';
+
+        for ($attempt = 1; $attempt <= 4; $attempt++) {
+            $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $wrong));
+        }
+
+        $staleCode = $this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::LOGIN);
+        $this->assertNotNull($staleCode);
+        $now = $this->clock->now();
+
+        $this->assertTrue($this->codeRepository->claimAttemptOn($staleCode, 5, $now));
+        $this->assertFalse($this->codeRepository->claimAttemptOn($staleCode, 5, $now));
+        $this->assertSame(5, (int) $this->connection->fetchOne(
+            'SELECT attempts FROM two_factor_codes WHERE id = ?',
+            [$staleCode->getId()],
+        ));
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+    }
+
+    public function testRightCodeOnTheLastAttemptIsAccepted(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $wrong = $code === '000000' ? '111111' : '000000';
+
+        for ($attempt = 1; $attempt <= 4; $attempt++) {
+            $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $wrong));
+        }
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+    }
+
     public function testExpiredCodeIsRefused(): void
     {
         $user = $this->createUser();

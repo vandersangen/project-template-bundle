@@ -1,0 +1,375 @@
+<?php
+
+declare(strict_types=1);
+
+namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Auth;
+
+use DateTimeImmutable;
+use Doctrine\DBAL\Connection;
+use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mime\Email;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\EmailTwoFactorCodeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface;
+use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService;
+use VanDerSangen\ProjectTemplateBundle\Queue\Service\QueueService;
+use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
+use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser;
+use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
+
+class EmailTwoFactorCodeServiceTest extends KernelTestCase
+{
+    private EntityManagerInterface $entityManager;
+    private Connection $connection;
+    private TwoFactorCodeRepository $codeRepository;
+    private MailRepository $mailRepository;
+    private CredentialEncryptor $credentialEncryptor;
+    private MockClock $clock;
+
+    /**
+     * @var list<Email>
+     */
+    private array $sentEmails = [];
+
+    private bool $mailerFails = false;
+
+    /**
+     * @var list<int>
+     */
+    private array $userIds = [];
+
+    /**
+     * @var list<int>
+     */
+    private array $superAdminUserIds = [];
+
+    protected function setUp(): void
+    {
+        self::bootKernel();
+        $container = static::getContainer();
+
+        $this->entityManager = $container->get(EntityManagerInterface::class);
+        $this->connection = $this->entityManager->getConnection();
+        $this->codeRepository = $container->get(TwoFactorCodeRepository::class);
+        $this->mailRepository = $container->get(MailRepository::class);
+        $this->credentialEncryptor = new CredentialEncryptor('email-two-factor-code-test-secret');
+        $this->clock = new MockClock('2026-12-12 10:00:00');
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->userIds as $userId) {
+            $this->connection->executeStatement('DELETE FROM users WHERE id = ?', [$userId]);
+        }
+
+        foreach ($this->superAdminUserIds as $superAdminUserId) {
+            $this->connection->executeStatement('DELETE FROM super_admin_users WHERE id = ?', [$superAdminUserId]);
+        }
+
+        parent::tearDown();
+    }
+
+    public function testSendCodeMailsSixDigitsAndStoresOnlyTheHash(): void
+    {
+        $user = $this->createUser();
+
+        $this->service()->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertCount(1, $this->sentEmails);
+        $this->assertSame([$user->getEmail()], array_map(
+            static fn ($address): string => $address->getAddress(),
+            $this->sentEmails[0]->getTo(),
+        ));
+        $code = $this->codeFromLastMail();
+        $this->assertMatchesRegularExpression('/^\d{6}$/', $code);
+
+        $stored = $this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::LOGIN);
+        $this->assertNotNull($stored);
+        $this->assertNotSame($code, $stored->getCodeHash());
+        $this->assertSame(
+            $this->credentialEncryptor->keyedHash($code, 'two_factor_code'),
+            $stored->getCodeHash(),
+        );
+        $this->assertEquals(new DateTimeImmutable('2026-12-12 10:10:00'), $stored->getExpiresAt());
+
+        $mail = $this->latestMailTo((string) $user->getEmail());
+        $this->assertSame('Je inlogcode', $mail['title']);
+        $this->assertStringContainsString('••••••', $mail['body']);
+        $this->assertStringNotContainsString($code, $mail['body']);
+    }
+
+    public function testVerifyAcceptsTheCodeOnceAndWithSpacesOrDash(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $spaced = substr($code, 0, 3) . ' ' . substr($code, 3);
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $spaced));
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+
+        $this->clock->sleep(61);
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $dashed = substr($code, 0, 3) . '-' . substr($code, 3);
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $dashed));
+    }
+
+    public function testVerifyIsPerPurposeAndRefusesNonDigits(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::SETUP);
+        $code = $this->codeFromLastMail();
+
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::SETUP, 'abcdef'));
+
+        $stored = $this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::SETUP);
+        $this->assertSame(0, $stored?->getAttempts());
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::SETUP, $code));
+    }
+
+    public function testWrongCodesExpireTheCodeAfterMaxAttempts(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $wrong = $code === '000000' ? '111111' : '000000';
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $wrong));
+        }
+
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+    }
+
+    public function testExpiredCodeIsRefused(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $code = $this->codeFromLastMail();
+        $this->clock->modify('+10 minutes');
+
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $code));
+    }
+
+    public function testNewCodeInvalidatesThePreviousOne(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $firstCode = $this->codeFromLastMail();
+        $this->clock->sleep(61);
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $secondCode = $this->codeFromLastMail();
+
+        if ($firstCode !== $secondCode) {
+            $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $firstCode));
+        }
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $secondCode));
+    }
+
+    public function testResendWithinIntervalThrows(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $this->clock->sleep(59);
+
+        try {
+            $service->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a TwoFactorCodeResendTooSoonException.');
+        } catch (TwoFactorCodeResendTooSoonException $exception) {
+            $this->assertSame(1, $exception->retryAfterSeconds);
+        }
+
+        $this->assertCount(1, $this->sentEmails);
+    }
+
+    public function testSixthCodeWithinTheHourThrows(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        for ($sent = 1; $sent <= 5; $sent++) {
+            $service->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->clock->sleep(61);
+        }
+
+        $this->expectException(TooManyTwoFactorCodesException::class);
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+    }
+
+    public function testNoEmailAddressThrows(): void
+    {
+        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+
+        try {
+            $this->service()->sendCode($superAdminUser, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a NoTwoFactorEmailAddressException.');
+        } catch (NoTwoFactorEmailAddressException) {
+            $this->assertCount(0, $this->sentEmails);
+            $this->assertNull($this->codeRepository->findLatestCodeOf($superAdminUser, TwoFactorPurpose::LOGIN));
+        }
+    }
+
+    public function testTransportFailureThrowsCodeNotSent(): void
+    {
+        $user = $this->createUser();
+        $this->mailerFails = true;
+
+        try {
+            $this->service()->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a TwoFactorCodeNotSentException.');
+        } catch (TwoFactorCodeNotSentException $exception) {
+            $this->assertInstanceOf(TransportException::class, $exception->getPrevious());
+        }
+    }
+
+    public function testCodesOlderThanOneDayAreRemovedOnSend(): void
+    {
+        $user = $this->createUser();
+        $now = $this->clock->now();
+        $old = new TwoFactorCode(
+            $user,
+            TwoFactorPurpose::SETUP,
+            str_repeat('a', 64),
+            $now->modify('-25 hours'),
+            $now->modify('-25 hours +10 minutes'),
+        );
+        $recent = new TwoFactorCode(
+            $user,
+            TwoFactorPurpose::SETUP,
+            str_repeat('b', 64),
+            $now->modify('-23 hours'),
+            $now->modify('-23 hours +10 minutes'),
+        );
+        $this->codeRepository->save($old);
+        $this->codeRepository->save($recent);
+
+        $this->service()->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertSame(2, $this->codeRepository->countCodesOfSince($user, $now->modify('-1 year')));
+    }
+
+    private function service(): EmailTwoFactorCodeService
+    {
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->method('send')->willReturnCallback(function (Email $email): void {
+            if ($this->mailerFails) {
+                throw new TransportException('Connection refused.');
+            }
+
+            $this->sentEmails[] = $email;
+        });
+
+        $mailService = new MailService(
+            $this->createMock(QueueService::class),
+            $this->mailRepository,
+            'noreply@example.com',
+            $mailer,
+            new MailEmailFactory(),
+        );
+
+        $policyService = new TwoFactorPolicyService(
+            $this->createMock(TwoFactorUserTypeResolverInterface::class),
+            ['default' => ['mode' => 'optional']],
+            [
+                'length' => 6,
+                'valid_minutes' => 10,
+                'max_attempts' => 5,
+                'resend_after_seconds' => 60,
+                'max_per_hour' => 5,
+            ],
+        );
+
+        return new EmailTwoFactorCodeService(
+            $this->codeRepository,
+            $policyService,
+            $this->credentialEncryptor,
+            $mailService,
+            new DefaultTwoFactorCodeMailRenderer(),
+            $this->clock,
+        );
+    }
+
+    private function codeFromLastMail(): string
+    {
+        $email = $this->sentEmails[array_key_last($this->sentEmails)];
+        $matched = preg_match('/class="code">\s*(\d+)\s*</', (string) $email->getHtmlBody(), $matches);
+        $this->assertSame(1, $matched, 'The mail shows no code.');
+
+        return $matches[1];
+    }
+
+    /**
+     * @param string $address The receiver.
+     *
+     * @return array{title: string, body: string} The newest stored mail to the receiver.
+     */
+    private function latestMailTo(string $address): array
+    {
+        /** @var array{title: string, body: string} $row */
+        $row = $this->connection->fetchAssociative(
+            'SELECT title, body FROM mails WHERE receiver LIKE ? ORDER BY id DESC LIMIT 1',
+            ['%' . $address . '%'],
+        );
+
+        return $row;
+    }
+
+    private function createUser(): User
+    {
+        $user = new User();
+        $user->setEmail(sprintf('email-two-factor-%s@example.com', uniqid('', true)));
+        $user->setPassword('hash');
+        $user->setFirstName('Two');
+        $user->setLastName('Factor');
+
+        $this->entityManager->persist($user);
+        $this->entityManager->flush();
+        $this->userIds[] = (int) $user->getId();
+
+        return $user;
+    }
+
+    private function createSuperAdminUserWithoutEmail(): SuperAdminUser
+    {
+        $superAdminUser = new SuperAdminUser();
+        $superAdminUser->setUsername(sprintf('no-email-%s', uniqid()));
+        $superAdminUser->setPassword('hash');
+
+        $this->entityManager->persist($superAdminUser);
+        $this->entityManager->flush();
+        $this->superAdminUserIds[] = (int) $superAdminUser->getId();
+
+        return $superAdminUser;
+    }
+}

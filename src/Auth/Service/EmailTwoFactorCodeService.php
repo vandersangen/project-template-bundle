@@ -1,0 +1,213 @@
+<?php
+
+declare(strict_types=1);
+
+namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
+
+use DateTimeImmutable;
+use SensitiveParameter;
+use Symfony\Component\Clock\ClockInterface;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Mail\TwoFactorCodeMailRendererInterface;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
+use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService;
+use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
+
+/**
+ * Sends a two-factor code by mail and checks a code that was typed in.
+ *
+ * A code is stored only as a keyed hash, and the stored copy of the mail shows a mask in its place. Only the newest
+ * code of a purpose counts, so a new code makes the previous one useless.
+ */
+final readonly class EmailTwoFactorCodeService
+{
+    private const string HASH_CONTEXT = 'two_factor_code';
+    private const string MASK = '••••••';
+    private const string KEEP_CODES_FOR = '-1 day';
+    private const string LIMIT_WINDOW = '-1 hour';
+
+    /**
+     * @param TwoFactorCodeRepository            $codeRepository      The stored codes.
+     * @param TwoFactorPolicyService             $policyService       The code settings of the project.
+     * @param CredentialEncryptor                $credentialEncryptor Makes the keyed hash of a code.
+     * @param MailService                        $mailService         Sends the mail at once.
+     * @param TwoFactorCodeMailRendererInterface $mailRenderer        Renders the mail.
+     * @param ClockInterface                     $clock               The current time.
+     */
+    public function __construct(
+        private TwoFactorCodeRepository $codeRepository,
+        private TwoFactorPolicyService $policyService,
+        private CredentialEncryptor $credentialEncryptor,
+        private MailService $mailService,
+        private TwoFactorCodeMailRendererInterface $mailRenderer,
+        private ClockInterface $clock,
+    ) {
+    }
+
+    /**
+     * Makes a new code for the purpose and mails it to the account; the previous code of that purpose stops counting.
+     *
+     * @param TwoFactorSubject $subject The account the code is for.
+     * @param TwoFactorPurpose $purpose What the code is for.
+     *
+     * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
+     * @throws TwoFactorCodeResendTooSoonException When the previous code of the purpose is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail; the code then stays stored
+     *                                             and counts towards the limits.
+     */
+    public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
+    {
+        $email = $subject->getTwoFactorEmail();
+
+        if ($email === null || $email === '') {
+            throw new NoTwoFactorEmailAddressException();
+        }
+
+        $settings = $this->policyService->emailCodeSettings();
+        $now = $this->clock->now();
+
+        $this->refuseWhenResentTooSoon($subject, $purpose, $settings['resend_after_seconds'], $now);
+        $this->refuseWhenHourlyLimitReached($subject, $settings['max_per_hour'], $now);
+
+        $this->codeRepository->removeCodesOfOlderThan($subject, $now->modify(self::KEEP_CODES_FOR));
+
+        $code = $this->generateCode($settings['length']);
+        $expiresAt = $now->modify(sprintf('+%d minutes', $settings['valid_minutes']));
+        $codeHash = $this->credentialEncryptor->keyedHash($code, self::HASH_CONTEXT);
+        $this->codeRepository->save(new TwoFactorCode($subject, $purpose, $codeHash, $now, $expiresAt));
+
+        $this->mailCode($email, $subject, $code, $settings['valid_minutes']);
+    }
+
+    /**
+     * Checks a typed code against the newest code of the purpose. Spaces and dashes in the input are ignored. A wrong
+     * code counts as an attempt; a right one is used up.
+     *
+     * @param TwoFactorSubject $subject The account that types the code.
+     * @param TwoFactorPurpose $purpose What the code is for.
+     * @param string           $code    The code as typed.
+     *
+     * @return bool Whether the code is right and could still be used.
+     */
+    public function verifyCode(
+        TwoFactorSubject $subject,
+        TwoFactorPurpose $purpose,
+        #[SensitiveParameter] string $code,
+    ): bool {
+        $normalisedCode = preg_replace('/[\s\-]+/u', '', $code) ?? '';
+
+        if (preg_match('/^\d+$/', $normalisedCode) !== 1) {
+            return false;
+        }
+
+        $settings = $this->policyService->emailCodeSettings();
+        $now = $this->clock->now();
+        $storedCode = $this->codeRepository->findLatestCodeOf($subject, $purpose);
+
+        if ($storedCode === null || !$storedCode->isUsable($now, $settings['max_attempts'])) {
+            return false;
+        }
+
+        $codeHash = $this->credentialEncryptor->keyedHash($normalisedCode, self::HASH_CONTEXT);
+
+        if (!hash_equals($storedCode->getCodeHash(), $codeHash)) {
+            $storedCode->recordFailedAttempt();
+            $this->codeRepository->save($storedCode);
+
+            return false;
+        }
+
+        $storedCode->markUsed($now);
+        $this->codeRepository->save($storedCode);
+
+        return true;
+    }
+
+    /**
+     * @param TwoFactorSubject  $subject            The account.
+     * @param TwoFactorPurpose  $purpose            What the code is for.
+     * @param int               $resendAfterSeconds How long after a code a new one may be sent.
+     * @param DateTimeImmutable $now                The current time.
+     *
+     * @throws TwoFactorCodeResendTooSoonException When the previous code of the purpose is younger than allowed.
+     */
+    private function refuseWhenResentTooSoon(
+        TwoFactorSubject $subject,
+        TwoFactorPurpose $purpose,
+        int $resendAfterSeconds,
+        DateTimeImmutable $now,
+    ): void {
+        $previousCode = $this->codeRepository->findLatestCodeOf($subject, $purpose);
+
+        if ($previousCode === null) {
+            return;
+        }
+
+        $secondsToWait = $previousCode->getCreatedAt()->getTimestamp() + $resendAfterSeconds - $now->getTimestamp();
+
+        if ($secondsToWait > 0) {
+            throw new TwoFactorCodeResendTooSoonException($secondsToWait);
+        }
+    }
+
+    /**
+     * @param TwoFactorSubject  $subject    The account.
+     * @param int               $maxPerHour How many codes an account may get in an hour.
+     * @param DateTimeImmutable $now        The current time.
+     *
+     * @throws TooManyTwoFactorCodesException When the account got the maximum number of codes this hour.
+     */
+    private function refuseWhenHourlyLimitReached(
+        TwoFactorSubject $subject,
+        int $maxPerHour,
+        DateTimeImmutable $now,
+    ): void {
+        $codesThisHour = $this->codeRepository->countCodesOfSince($subject, $now->modify(self::LIMIT_WINDOW));
+
+        if ($codesThisHour >= $maxPerHour) {
+            throw new TooManyTwoFactorCodesException();
+        }
+    }
+
+    /**
+     * @param int $length The number of digits.
+     *
+     * @return string A random code of exactly that many digits, leading zeros included.
+     */
+    private function generateCode(int $length): string
+    {
+        return str_pad((string) random_int(0, 10 ** $length - 1), $length, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * @param string           $email        The address the code goes to.
+     * @param TwoFactorSubject $subject      The account the code is for.
+     * @param string           $code         The code.
+     * @param int              $validMinutes How many minutes the code is valid.
+     *
+     * @throws TwoFactorCodeNotSentException When the mailer could not send the mail.
+     */
+    private function mailCode(
+        string $email,
+        TwoFactorSubject $subject,
+        #[SensitiveParameter] string $code,
+        int $validMinutes,
+    ): void {
+        $mail = $this->mailRenderer->render($subject, $code, $validMinutes);
+        $storedMail = $this->mailRenderer->render($subject, self::MASK, $validMinutes);
+
+        try {
+            $this->mailService->sendNow($mail->subject, $mail->html, [$email], $storedMail->html);
+        } catch (TransportExceptionInterface $exception) {
+            throw new TwoFactorCodeNotSentException($exception);
+        }
+    }
+}

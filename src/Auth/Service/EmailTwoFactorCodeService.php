@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use DateTimeImmutable;
+use Doctrine\ORM\EntityManagerInterface;
 use SensitiveParameter;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use Throwable;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
@@ -40,6 +42,8 @@ final readonly class EmailTwoFactorCodeService
      * @param MailService                        $mailService         Sends the mail at once.
      * @param TwoFactorCodeMailRendererInterface $mailRenderer        Renders the mail.
      * @param ClockInterface                     $clock               The current time.
+     * @param EntityManagerInterface             $entityManager       Runs the check of the limits and the storing of a
+     *                                                                code in one transaction.
      */
     public function __construct(
         private TwoFactorCodeRepository $codeRepository,
@@ -48,11 +52,15 @@ final readonly class EmailTwoFactorCodeService
         private MailService $mailService,
         private TwoFactorCodeMailRendererInterface $mailRenderer,
         private ClockInterface $clock,
+        private EntityManagerInterface $entityManager,
     ) {
     }
 
     /**
      * Makes a new code for the purpose and mails it to the account; the previous code of that purpose stops counting.
+     *
+     * The limits are read and the code is stored in one transaction under a lock on the account, so parallel requests
+     * cannot both pass the limits. The mail goes out after the commit, outside the lock.
      *
      * @param TwoFactorSubject $subject The account the code is for.
      * @param TwoFactorPurpose $purpose What the code is for.
@@ -62,6 +70,7 @@ final readonly class EmailTwoFactorCodeService
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail; the code then stays stored
      *                                             and counts towards the limits.
+     * @throws Throwable                           When the transaction fails; it is then rolled back.
      */
     public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
     {
@@ -72,23 +81,16 @@ final readonly class EmailTwoFactorCodeService
         }
 
         $settings = $this->policyService->emailCodeSettings();
-        $now = $this->clock->now();
+        $this->entityManager->beginTransaction();
 
-        $this->refuseWhenResentTooSoon(
-            $subject,
-            $purpose,
-            $settings['resend_after_seconds'],
-            $settings['max_attempts'],
-            $now,
-        );
-        $this->refuseWhenHourlyLimitReached($subject, $settings['max_per_hour'], $now);
+        try {
+            $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings);
+            $this->entityManager->commit();
+        } catch (Throwable $exception) {
+            $this->rollBackWhenActive();
 
-        $this->codeRepository->removeCodesOfOlderThan($subject, $now->modify(self::KEEP_CODES_FOR));
-
-        $code = $this->generateCode($settings['length']);
-        $expiresAt = $now->modify(sprintf('+%d minutes', $settings['valid_minutes']));
-        $codeHash = $this->credentialEncryptor->keyedHash($code, self::HASH_CONTEXT);
-        $this->codeRepository->save(new TwoFactorCode($subject, $purpose, $codeHash, $now, $expiresAt));
+            throw $exception;
+        }
 
         $this->mailCode($email, $subject, $code, $settings['valid_minutes']);
     }
@@ -223,6 +225,55 @@ final readonly class EmailTwoFactorCodeService
         $secondsToWait = $oldestCreatedAt + self::LIMIT_WINDOW_SECONDS - $now->getTimestamp();
 
         throw new TooManyTwoFactorCodesException(max(1, $secondsToWait));
+    }
+
+    /**
+     * Locks the account, checks the limits and stores a new code; runs inside the transaction of sendCode().
+     *
+     * @param TwoFactorSubject   $subject  The account the code is for.
+     * @param TwoFactorPurpose   $purpose  What the code is for.
+     * @param array<string, int> $settings The code settings of TwoFactorPolicyService::emailCodeSettings().
+     *
+     * @return string The new code, to be mailed.
+     *
+     * @throws TwoFactorCodeResendTooSoonException When the previous usable code of the purpose is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
+     */
+    private function storeNewCodeWithinLimits(
+        TwoFactorSubject $subject,
+        TwoFactorPurpose $purpose,
+        array $settings,
+    ): string {
+        $this->codeRepository->lockOwnerOf($subject);
+        $now = $this->clock->now();
+
+        $this->refuseWhenResentTooSoon(
+            $subject,
+            $purpose,
+            $settings['resend_after_seconds'],
+            $settings['max_attempts'],
+            $now,
+        );
+        $this->refuseWhenHourlyLimitReached($subject, $settings['max_per_hour'], $now);
+
+        $this->codeRepository->removeCodesOfOlderThan($subject, $now->modify(self::KEEP_CODES_FOR));
+
+        $code = $this->generateCode($settings['length']);
+        $expiresAt = $now->modify(sprintf('+%d minutes', $settings['valid_minutes']));
+        $codeHash = $this->credentialEncryptor->keyedHash($code, self::HASH_CONTEXT);
+        $this->codeRepository->save(new TwoFactorCode($subject, $purpose, $codeHash, $now, $expiresAt));
+
+        return $code;
+    }
+
+    /**
+     * Rolls back the transaction of sendCode() when it is still open.
+     */
+    private function rollBackWhenActive(): void
+    {
+        if ($this->entityManager->getConnection()->isTransactionActive()) {
+            $this->entityManager->rollback();
+        }
     }
 
     /**

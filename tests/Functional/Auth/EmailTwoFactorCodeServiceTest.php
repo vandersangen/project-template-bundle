@@ -6,7 +6,10 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Auth;
 
 use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\Persistence\ManagerRegistry;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Mailer\Exception\TransportException;
@@ -22,6 +25,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRendere
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\EmailTwoFactorCodeService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
 use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
@@ -320,6 +324,83 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $service->sendCode($user, TwoFactorPurpose::LOGIN);
     }
 
+    public function testLimitsAreReadUnderTheLockOfTheAccountSoParallelSendsQueueUp(): void
+    {
+        $user = $this->createUser();
+        $connection = $this->connection;
+
+        $registry = static::getContainer()->get('doctrine');
+
+        $spyRepository = new class ($registry, $connection) extends TwoFactorCodeRepository {
+            /**
+             * @var list<string>
+             */
+            public array $calls = [];
+
+            public function __construct(ManagerRegistry $registry, private readonly Connection $connection)
+            {
+                parent::__construct($registry);
+            }
+
+            public function lockOwnerOf(TwoFactorSubject $subject): void
+            {
+                $this->record('lock');
+                parent::lockOwnerOf($subject);
+            }
+
+            public function findLatestCodeOf(TwoFactorSubject $subject, TwoFactorPurpose $purpose): ?TwoFactorCode
+            {
+                $this->record('latest');
+
+                return parent::findLatestCodeOf($subject, $purpose);
+            }
+
+            public function countCodesOfSince(TwoFactorSubject $subject, DateTimeImmutable $since): int
+            {
+                $this->record('count');
+
+                return parent::countCodesOfSince($subject, $since);
+            }
+
+            public function save(TwoFactorCode $code): void
+            {
+                $this->record('save');
+                parent::save($code);
+            }
+
+            private function record(string $call): void
+            {
+                $this->calls[] = sprintf('%s:%s', $call, $this->connection->isTransactionActive() ? 'tx' : 'none');
+            }
+        };
+
+        $this->service($spyRepository)->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertSame(['lock:tx', 'latest:tx', 'count:tx', 'save:tx'], $spyRepository->calls);
+        $this->assertFalse($connection->isTransactionActive());
+        $this->assertCount(1, $this->sentEmails);
+    }
+
+    public function testLockOfTheAccountIsHeldAgainstAParallelTransaction(): void
+    {
+        $user = $this->createUser();
+        $this->connection->beginTransaction();
+        $this->codeRepository->lockOwnerOf($user);
+
+        $parallelConnection = DriverManager::getConnection($this->connection->getParams());
+        $parallelConnection->executeStatement('SET SESSION innodb_lock_wait_timeout = 1');
+
+        try {
+            $parallelConnection->executeQuery('SELECT id FROM users WHERE id = ? FOR UPDATE', [$user->getId()]);
+            $this->fail('Expected the parallel transaction to wait for the lock.');
+        } catch (LockWaitTimeoutException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $parallelConnection->close();
+            $this->connection->rollBack();
+        }
+    }
+
     public function testSixthCodeWithinTheHourThrows(): void
     {
         $user = $this->createUser();
@@ -391,7 +472,7 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->assertSame(2, $this->codeRepository->countCodesOfSince($user, $now->modify('-1 year')));
     }
 
-    private function service(): EmailTwoFactorCodeService
+    private function service(?TwoFactorCodeRepository $codeRepository = null): EmailTwoFactorCodeService
     {
         $transport = $this->createMock(TransportInterface::class);
         $transport->method('send')->willReturnCallback(function (Email $email): void {
@@ -423,12 +504,13 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         );
 
         return new EmailTwoFactorCodeService(
-            $this->codeRepository,
+            $codeRepository ?? $this->codeRepository,
             $policyService,
             $this->credentialEncryptor,
             $mailService,
             new DefaultTwoFactorCodeMailRenderer(),
             $this->clock,
+            $this->entityManager,
         );
     }
 

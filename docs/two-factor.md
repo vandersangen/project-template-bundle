@@ -101,6 +101,9 @@ Foutantwoorden:
   challenge met `codeSent: false`, geen 429. Ook als de mail niet weg kan (geen 503) of het account geen mailadres
   heeft (geen 422) gaat de login door met `codeSent: false`: een backup-code werkt, en `/api/auth/2fa/resend` kan het
   later opnieuw proberen. `codeSent` staat alleen bij de mailmethode.
+- De limieten worden gelezen en de nieuwe code opgeslagen in één transactie met een lock op de rij van het account
+  (`users` of `super_admin_users`); gelijktijdige verzoeken komen dus niet samen langs de limieten. De mail gaat pas na
+  de commit weg.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.

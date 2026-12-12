@@ -12,6 +12,8 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
+use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser;
+use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 
 /**
  * PERFORMANCE: every query is for one owner and goes through the index on (owner, created_at); codes older than a
@@ -48,6 +50,26 @@ class TwoFactorCodeRepository extends ServiceEntityRepository
         $code = $query->getQuery()->getOneOrNullResult();
 
         return $code;
+    }
+
+    /**
+     * Locks the row of the account until the open transaction ends, so parallel sends of a code to the same account
+     * read the limits and store their code one after the other. Call it inside a transaction.
+     *
+     * @param TwoFactorSubject $subject The account.
+     */
+    public function lockOwnerOf(TwoFactorSubject $subject): void
+    {
+        $ownerClass = $subject->getTwoFactorOwnerType() === TwoFactorOwnerType::USER
+            ? User::class
+            : SuperAdminUser::class;
+        $ownerTable = $this->getEntityManager()->getClassMetadata($ownerClass)->getTableName();
+
+        $this->getEntityManager()->getConnection()->executeQuery(
+            sprintf('SELECT id FROM %s WHERE id = :id FOR UPDATE', $ownerTable),
+            ['id' => $subject->getId()],
+            ['id' => Types::INTEGER],
+        );
     }
 
     /**

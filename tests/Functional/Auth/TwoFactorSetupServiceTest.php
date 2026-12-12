@@ -382,6 +382,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             $mailService,
             new DefaultTwoFactorCodeMailRenderer(),
             $this->clock,
+            $this->entityManager,
         );
     }
 

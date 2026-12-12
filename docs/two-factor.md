@@ -56,7 +56,9 @@ De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een 
 waard is. `sendNow()` verstuurt via de transports zelf (`mailer.transports`), niet via `MailerInterface`; ook een
 project dat `Symfony\Component\Mailer\Messenger\SendEmailMessage` naar een async transport routeert, zet de code dus
 niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503 (bij inloggen niet: zie hieronder). De code staat nergens leesbaar: niet
-in een log, niet in `mails`, niet in de queue.
+in een log, niet in `mails`, niet in de queue. Een ongeldig adres slaat geen mail op (en geeft net als een transportfout
+`TwoFactorCodeNotSentException`); elke andere fout bij het versturen zet de mail op `failed`, nooit blijft er een op
+`pending` staan.
 
 ## Routes
 

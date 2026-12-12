@@ -9,6 +9,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use SensitiveParameter;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use Symfony\Component\Mime\Exception\RfcComplianceException;
 use Throwable;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
@@ -68,8 +69,8 @@ final readonly class EmailTwoFactorCodeService
      * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
      * @throws TwoFactorCodeResendTooSoonException When the previous code of the purpose is younger than allowed.
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
-     * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail; the code then stays stored
-     *                                             and counts towards the limits.
+     * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail or the address is not valid;
+     *                                             the code then stays stored and counts towards the limits.
      * @throws Throwable                           When the transaction fails; it is then rolled back.
      */
     public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
@@ -292,7 +293,7 @@ final readonly class EmailTwoFactorCodeService
      * @param string           $code         The code.
      * @param int              $validMinutes How many minutes the code is valid.
      *
-     * @throws TwoFactorCodeNotSentException When the mailer could not send the mail.
+     * @throws TwoFactorCodeNotSentException When the mailer could not send the mail, or the address is not valid.
      */
     private function mailCode(
         string $email,
@@ -305,7 +306,7 @@ final readonly class EmailTwoFactorCodeService
 
         try {
             $this->mailService->sendNow($mail->subject, $mail->html, [$email], $storedMail->html);
-        } catch (TransportExceptionInterface $exception) {
+        } catch (TransportExceptionInterface | RfcComplianceException $exception) {
             throw new TwoFactorCodeNotSentException($exception);
         }
     }

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Mail;
 
 use PHPUnit\Framework\MockObject\MockObject;
+use RuntimeException;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Mime\Exception\RfcComplianceException;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
 use VanDerSangen\ProjectTemplateBundle\Mail\Service\MailEmailFactory;
@@ -67,6 +69,37 @@ class MailServiceSendNowTest extends KernelTestCase
             $stored = $this->mailRepository->findOneBy(['title' => 'Je inlogcode'], ['id' => 'DESC']);
             self::assertSame(MailStatus::FAILED, $stored->getStatus());
             self::assertSame('<p>••••••</p>', $stored->getBody());
+        }
+    }
+
+    public function testSendNowWithAnInvalidAddressStoresNoMail(): void
+    {
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->expects(self::never())->method('send');
+        $service = $this->createService($transport);
+        $title = sprintf('Ongeldig adres %s', uniqid());
+
+        try {
+            $service->sendNow($title, '<p>123456</p>', ['not an address'], '<p>••••••</p>');
+            self::fail('Expected an RfcComplianceException.');
+        } catch (RfcComplianceException) {
+            self::assertNull($this->mailRepository->findOneBy(['title' => $title]));
+        }
+    }
+
+    public function testSendNowMarksFailedOnAnyErrorOfTheTransport(): void
+    {
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->method('send')->willThrowException(new RuntimeException('misconfigured'));
+        $service = $this->createService($transport);
+        $title = sprintf('Andere fout %s', uniqid());
+
+        try {
+            $service->sendNow($title, '<p>123456</p>', ['c@example.nl'], '<p>••••••</p>');
+            self::fail('Expected a RuntimeException.');
+        } catch (RuntimeException) {
+            $stored = $this->mailRepository->findOneBy(['title' => $title]);
+            self::assertSame(MailStatus::FAILED, $stored?->getStatus());
         }
     }
 

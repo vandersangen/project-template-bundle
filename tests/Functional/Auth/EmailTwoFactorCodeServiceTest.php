@@ -446,6 +446,24 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         }
     }
 
+    public function testInvalidAddressThrowsCodeNotSentAndStoresNoPendingMail(): void
+    {
+        $user = $this->createUser();
+        $user->setEmail(sprintf('not an address %s', uniqid()));
+        $this->entityManager->flush();
+
+        try {
+            $this->service()->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a TwoFactorCodeNotSentException.');
+        } catch (TwoFactorCodeNotSentException) {
+            $this->assertCount(0, $this->sentEmails);
+            $this->assertFalse($this->connection->fetchOne(
+                'SELECT id FROM mails WHERE receiver LIKE ?',
+                ['%' . $user->getEmail() . '%'],
+            ));
+        }
+    }
+
     public function testCodesOlderThanOneDayAreRemovedOnSend(): void
     {
         $user = $this->createUser();

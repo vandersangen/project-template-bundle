@@ -16,7 +16,7 @@ project_template:
             default: { mode: optional }
             member: { mode: required }
         email_code:
-            length: 6                 # 6 tot 10 cijfers
+            length: 6                 # 6 tot en met 9 cijfers
             valid_minutes: 10
             max_attempts: 5           # pogingen per code
             resend_after_seconds: 60  # minimale tijd tussen twee codes
@@ -81,7 +81,8 @@ Foutantwoorden: 401 ongeldige of verlopen challenge of code, 403 niet beschikbaa
   `codeSent: false` (de eerdere code of een backup-code werkt nog). Hetzelfde bij het uurlimiet: de login geeft dan de
   challenge met `codeSent: false`, geen 429 meer. `codeSent` staat alleen bij de mailmethode.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
-  andere een backup-code.
+  andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
+  cijfers bestaan.
 - Een gebruiker zonder mailadres kan de mailmethode niet instellen (422).
 
 ## Een project met een eigen login

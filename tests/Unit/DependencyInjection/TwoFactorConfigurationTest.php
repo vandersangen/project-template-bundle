@@ -67,6 +67,21 @@ class TwoFactorConfigurationTest extends TestCase
     {
         $this->expectException(InvalidConfigurationException::class);
 
-        $this->process(['email_code' => ['length' => 11]]);
+        $this->process(['email_code' => ['length' => 5]]);
+    }
+
+    public function testCodeLengthStaysBelowTheLengthOfABackupCode(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        // A backup code is 10 hex characters; a 10-digit one would be taken for a mail code.
+        $this->process(['email_code' => ['length' => 10]]);
+    }
+
+    public function testCodeLengthOfNineIsAccepted(): void
+    {
+        $config = $this->process(['email_code' => ['length' => 9]]);
+
+        $this->assertSame(9, $config['email_code']['length']);
     }
 }

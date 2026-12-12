@@ -112,7 +112,9 @@ class Configuration implements ConfigurationInterface
                     ->arrayNode('email_code')
                         ->addDefaultsIfNotSet()
                         ->children()
-                            ->integerNode('length')->defaultValue(6)->min(6)->max(10)->end()
+                            // At most 9: a backup code is 10 hex characters, and a 10-digit one must not pass for a
+                            // mail code.
+                            ->integerNode('length')->defaultValue(6)->min(6)->max(9)->end()
                             ->integerNode('valid_minutes')->defaultValue(10)->min(1)->end()
                             ->integerNode('max_attempts')->defaultValue(5)->min(1)->end()
                             ->integerNode('resend_after_seconds')->defaultValue(60)->min(0)->end()

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
+use Doctrine\ORM\EntityManagerInterface;
 use SensitiveParameter;
+use Throwable;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorLoginStepType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
@@ -33,12 +35,14 @@ class AuthService
      * @param JWTTokenManagerInterface $jwtManager            Issues the tokens.
      * @param AuthMailSenderInterface  $authMailSender        Sends the account mails.
      * @param TwoFactorLoginService    $twoFactorLoginService The second step of a login.
+     * @param EntityManagerInterface   $entityManager         Creates a user and decides its step in one transaction.
      */
     public function __construct(
         private readonly UserService $userService,
         private readonly JWTTokenManagerInterface $jwtManager,
         private readonly AuthMailSenderInterface $authMailSender,
         private readonly TwoFactorLoginService $twoFactorLoginService,
+        private readonly EntityManagerInterface $entityManager,
     ) {
     }
 
@@ -214,7 +218,8 @@ class AuthService
 
     /**
      * Creates a user and signs it in, as login() would after a valid password: a user type that requires two-factor
-     * gets the setup step instead of a token.
+     * gets the setup step instead of a token. The user is created and its step decided in one transaction, so a user
+     * type that is not configured leaves no user behind.
      *
      * @param string $email     The address.
      * @param string $password  The password.
@@ -224,9 +229,8 @@ class AuthService
      * @return array<string, mixed>|null A {token, user} payload, or {twoFactorSetupRequired, challenge, methods};
      *                                   null when the address exists already.
      *
-     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
-     * @throws NoTwoFactorEmailAddressException  When the step would mail a code to a user without an address.
-     * @throws TwoFactorCodeNotSentException     When the step would mail a code that could not be sent.
+     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured; the user is then not created.
+     * @throws Throwable                         When the transaction fails; it is then rolled back.
      */
     public function register(
         string $email,
@@ -240,9 +244,19 @@ class AuthService
             return null;
         }
 
-        $user = $this->userService->createUser($email, $password, $firstName, $lastName);
-        $payload = $this->payloadOfStep($user, $this->twoFactorLoginService->startAfterPassword($user));
-        $this->authMailSender->sendWelcome($user);
+        $this->entityManager->beginTransaction();
+
+        try {
+            $created = $this->createUserWithLoginStep($email, $password, $firstName, $lastName);
+            $this->entityManager->commit();
+        } catch (Throwable $exception) {
+            $this->rollBackWhenActive();
+
+            throw $exception;
+        }
+
+        $payload = $this->payloadOfStep($created['user'], $created['step']);
+        $this->authMailSender->sendWelcome($created['user']);
 
         return $payload;
     }
@@ -272,5 +286,38 @@ class AuthService
         }
 
         return $success;
+    }
+
+    /**
+     * Creates the user and decides its login step; runs inside the transaction of register().
+     *
+     * @param string $email     The address.
+     * @param string $password  The password.
+     * @param string $firstName The first name.
+     * @param string $lastName  The last name.
+     *
+     * @return array{user: User, step: TwoFactorLoginStep} The new user and what its login needs.
+     *
+     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
+     */
+    private function createUserWithLoginStep(
+        string $email,
+        #[SensitiveParameter] string $password,
+        string $firstName,
+        string $lastName,
+    ): array {
+        $user = $this->userService->createUser($email, $password, $firstName, $lastName);
+
+        return ['user' => $user, 'step' => $this->twoFactorLoginService->startAfterPassword($user)];
+    }
+
+    /**
+     * Rolls back the transaction of register() when it is still open.
+     */
+    private function rollBackWhenActive(): void
+    {
+        if ($this->entityManager->getConnection()->isTransactionActive()) {
+            $this->entityManager->rollback();
+        }
     }
 }

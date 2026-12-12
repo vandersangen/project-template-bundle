@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
+use Doctrine\ORM\EntityManagerInterface;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -92,6 +93,7 @@ class AuthServiceTwoFactorTest extends TestCase
             $this->jwtManagerNeverCalled(),
             $this->createMock(AuthMailSenderInterface::class),
             $this->loginService,
+            $this->createStub(EntityManagerInterface::class),
         );
 
         $result = $authService->register('user@qonnecthub.nl', self::PASSWORD, 'Two', 'Factor');
@@ -173,6 +175,7 @@ class AuthServiceTwoFactorTest extends TestCase
             $jwtManager,
             $this->createMock(AuthMailSenderInterface::class),
             $this->loginService,
+            $this->createStub(EntityManagerInterface::class),
         );
     }
 

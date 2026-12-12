@@ -24,6 +24,8 @@ use Symfony\Component\Routing\Attribute\Route;
 
 class AuthController extends AbstractController
 {
+    use TwoFactorErrorResponseTrait;
+
     public function __construct(
         private readonly AuthService $authService
     ) {
@@ -85,13 +87,14 @@ class AuthController extends AbstractController
         } catch (InvalidTwoFactorChallengeException) {
             return $this->invalidChallengeResponse();
         } catch (NoEmailTwoFactorMethodException) {
-            return $this->json(['error' => 'Two-factor by mail is not enabled'], Response::HTTP_CONFLICT);
-        } catch (NoTwoFactorEmailAddressException) {
-            return $this->noEmailAddressResponse();
-        } catch (TwoFactorCodeResendTooSoonException | TooManyTwoFactorCodesException $exception) {
-            return $this->retryLaterResponse($exception->retryAfterSeconds);
-        } catch (TwoFactorCodeNotSentException) {
-            return $this->codeNotSentResponse();
+            return $this->noEmailMethodResponse();
+        } catch (
+            NoTwoFactorEmailAddressException
+            | TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | TwoFactorCodeNotSentException $exception
+        ) {
+            return $this->codeMailErrorResponse($exception);
         }
 
         return new Response(null, Response::HTTP_NO_CONTENT);
@@ -121,12 +124,13 @@ class AuthController extends AbstractController
             return $this->notAvailableResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
-        } catch (NoTwoFactorEmailAddressException) {
-            return $this->noEmailAddressResponse();
-        } catch (TwoFactorCodeResendTooSoonException | TooManyTwoFactorCodesException $exception) {
-            return $this->retryLaterResponse($exception->retryAfterSeconds);
-        } catch (TwoFactorCodeNotSentException) {
-            return $this->codeNotSentResponse();
+        } catch (
+            NoTwoFactorEmailAddressException
+            | TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | TwoFactorCodeNotSentException $exception
+        ) {
+            return $this->codeMailErrorResponse($exception);
         }
 
         if ($start->secret === null) {
@@ -232,47 +236,6 @@ class AuthController extends AbstractController
     private function invalidChallengeResponse(): JsonResponse
     {
         return $this->json(['error' => 'Invalid or expired challenge'], Response::HTTP_UNAUTHORIZED);
-    }
-
-    private function notAvailableResponse(): JsonResponse
-    {
-        return $this->json(
-            ['error' => 'Two-factor authentication is not available for this account'],
-            Response::HTTP_FORBIDDEN,
-        );
-    }
-
-    private function alreadyEnabledResponse(): JsonResponse
-    {
-        return $this->json(['error' => 'Two-factor authentication is already enabled'], Response::HTTP_CONFLICT);
-    }
-
-    private function noEmailAddressResponse(): JsonResponse
-    {
-        return $this->json(
-            ['error' => 'The account has no mail address for a code'],
-            Response::HTTP_UNPROCESSABLE_ENTITY,
-        );
-    }
-
-    /**
-     * @param int $retryAfterSeconds How many seconds until a new code can be sent.
-     */
-    private function retryLaterResponse(int $retryAfterSeconds): JsonResponse
-    {
-        return $this->json(
-            ['error' => 'Too many codes, try again later', 'retryAfter' => $retryAfterSeconds],
-            Response::HTTP_TOO_MANY_REQUESTS,
-            ['Retry-After' => (string) $retryAfterSeconds],
-        );
-    }
-
-    private function codeNotSentResponse(): JsonResponse
-    {
-        return $this->json(
-            ['error' => 'The code could not be mailed, try again later'],
-            Response::HTTP_SERVICE_UNAVAILABLE,
-        );
     }
 
     /**

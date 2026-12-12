@@ -224,6 +224,26 @@ class EmailTwoFactorFlowTest extends WebTestCase
         self::assertArrayHasKey('token', $verified);
     }
 
+    public function testEmailSetupWhoseCodeCannotBeMailedIsServiceUnavailable(): void
+    {
+        $this->client->disableReboot();
+        static::getContainer()->set('mailer.default_transport', $this->failingTransport());
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $user = new User();
+        $user->setEmail(sprintf('email-two-factor-%s@example.com', uniqid()));
+        $user->setPassword(password_hash(self::PASSWORD, PASSWORD_BCRYPT));
+        $user->setFirstName('Two');
+        $user->setLastName('Factor');
+        $entityManager->persist($user);
+        $entityManager->flush();
+        $token = $this->login((string) $user->getEmail())['token'];
+
+        $setup = $this->json('POST', '/api/profile/2fa/email/setup', token: $token);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_SERVICE_UNAVAILABLE);
+        self::assertSame('The code could not be mailed, try again later', $setup['error']);
+    }
+
     /**
      * @return TransportInterface A mail transport that always fails, as an unreachable mail server does.
      */

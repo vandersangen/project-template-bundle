@@ -184,7 +184,7 @@ readonly class TwoFactorSetupService
 
     /**
      * Checks the second factor of a confirmed method: a code of the method, or an unused backup code, which is then
-     * used up.
+     * used up. A backup code is used up with a conditional update, so of parallel requests with it only one succeeds.
      *
      * Which of the two is decided by the shape of the input: exactly as many digits as a code of the method has is a
      * code of the method, anything else a backup code. So a backup code never costs an attempt on a code by mail.
@@ -204,14 +204,18 @@ readonly class TwoFactorSetupService
             return $this->isValidMethodCode($subject, $method, $code);
         }
 
-        $remainingBackupCodes = $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code);
+        $backupCodes = $method->getBackupCodes() ?? [];
+        $remainingBackupCodes = $this->totpService->consumeBackupCode($backupCodes, $code);
 
         if ($remainingBackupCodes === null) {
             return false;
         }
 
+        if (!$this->methodRepository->replaceBackupCodesOnce($method, $backupCodes, $remainingBackupCodes)) {
+            return false;
+        }
+
         $method->replaceBackupCodes($remainingBackupCodes);
-        $this->methodRepository->save($method);
 
         return true;
     }

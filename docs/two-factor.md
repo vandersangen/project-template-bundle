@@ -104,6 +104,8 @@ Foutantwoorden:
 - De limieten worden gelezen en de nieuwe code opgeslagen in één transactie met een lock op de rij van het account
   (`users` of `super_admin_users`); gelijktijdige verzoeken komen dus niet samen langs de limieten. De mail gaat pas na
   de commit weg.
+- Een backup-code wordt verbruikt met een voorwaardelijke `UPDATE` (alleen als de opgeslagen codes nog dezelfde zijn);
+  van gelijktijdige verzoeken met dezelfde backup-code slaagt er dus maar één.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.

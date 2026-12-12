@@ -219,6 +219,26 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNull($this->methodRepository->findMethodOf($user));
     }
 
+    public function testABackupCodeWorksOnceAlsoForAParallelRequestWithAStaleMethod(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
+        $method = $service->findConfirmedMethodOf($user);
+        $this->assertNotNull($method);
+        $staleMethod = clone $method;
+
+        $this->assertTrue($service->verifySecondFactor($user, $method, $backupCodes[0]));
+        $this->assertFalse($service->verifySecondFactor($user, $staleMethod, $backupCodes[0]));
+
+        $storedBackupCodes = json_decode((string) $this->connection->fetchOne(
+            'SELECT backup_codes FROM two_factor_methods WHERE id = ?',
+            [$method->getId()],
+        ), true);
+        $this->assertCount(7, $storedBackupCodes);
+        $this->assertTrue($service->verifySecondFactor($user, $method, $backupCodes[1]));
+    }
+
     public function testDisableTotpWithACurrentCode(): void
     {
         $user = $this->createUser();

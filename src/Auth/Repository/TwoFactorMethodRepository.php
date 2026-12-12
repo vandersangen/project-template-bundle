@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Repository;
 
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\Persistence\ManagerRegistry;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
@@ -38,6 +39,35 @@ class TwoFactorMethodRepository extends ServiceEntityRepository
         $method = $query->getQuery()->getOneOrNullResult();
 
         return $method;
+    }
+
+    /**
+     * Replaces the backup codes in a single statement, only while they are still the ones the caller read, so of
+     * parallel requests with the same backup code only one uses it.
+     *
+     * @param TwoFactorMethod    $method               The confirmed method.
+     * @param array<int, string> $expectedBackupCodes  The hashes as read before the code was checked.
+     * @param array<int, string> $remainingBackupCodes The hashes without the code that was used.
+     *
+     * @return bool Whether this call replaced them; false when another request changed them first.
+     */
+    public function replaceBackupCodesOnce(
+        TwoFactorMethod $method,
+        array $expectedBackupCodes,
+        array $remainingBackupCodes,
+    ): bool {
+        $replacedRows = $this->getEntityManager()->getConnection()->executeStatement(
+            'UPDATE two_factor_methods SET backup_codes = :remaining
+             WHERE id = :id AND backup_codes = CAST(:expected AS JSON)',
+            [
+                'id' => $method->getId(),
+                'expected' => json_encode(array_values($expectedBackupCodes), JSON_THROW_ON_ERROR),
+                'remaining' => array_values($remainingBackupCodes),
+            ],
+            ['id' => Types::INTEGER, 'expected' => Types::STRING, 'remaining' => Types::JSON],
+        );
+
+        return $replacedRows === 1;
     }
 
     /**

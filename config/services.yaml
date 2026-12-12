@@ -88,6 +88,8 @@ services:
     VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService:
         arguments:
             $senderEmail: '%project_template.mailer_sender%'
+            # The transports themselves, not MailerInterface: sendNow() must not go through a Messenger routing.
+            $transport: '@mailer.transports'
 
     # Two-factor: which user type an account is, and the policy per type. A project overrides the resolver by
     # aliasing the interface to its own implementation.

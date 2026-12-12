@@ -6,7 +6,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Mail\Service;
 
 use DateTimeImmutable;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
-use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 use VanDerSangen\ProjectTemplateBundle\Mail\Entity\Mail;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
@@ -16,11 +16,19 @@ use VanDerSangen\ProjectTemplateBundle\Queue\Service\QueueService;
 
 class MailService
 {
+    /**
+     * @param QueueService       $queueService     Queues the mails that can wait.
+     * @param MailRepository     $mailRepository   Stores the mails.
+     * @param string             $senderEmail      The default sender.
+     * @param TransportInterface $transport        The mailer transports (`mailer.transports`), used by sendNow() to
+     *                                             send past any Messenger routing of SendEmailMessage.
+     * @param MailEmailFactory   $mailEmailFactory Turns a stored mail into an Email.
+     */
     public function __construct(
         private readonly QueueService $queueService,
         private readonly MailRepository $mailRepository,
         private readonly string $senderEmail,
-        private readonly MailerInterface $mailer,
+        private readonly TransportInterface $transport,
         private readonly MailEmailFactory $mailEmailFactory,
     ) {
     }
@@ -93,12 +101,16 @@ class MailService
      * Sends a mail at once, not through the queue, for mails that cannot wait (a login code). The mail is stored
      * with $storedBody, so a secret in $body never lands readable in the database.
      *
+     * It sends through the transport, not MailerInterface: a project that routes SendEmailMessage to an async
+     * transport would otherwise put the Email with the secret in its messenger queue, and a mail that was only
+     * queued would be marked sent.
+     *
      * @param string             $title
      * @param string             $body       The HTML that is actually sent.
      * @param array<int, string> $receiver
      * @param string             $storedBody The HTML kept in the mails table.
      *
-     * @throws TransportExceptionInterface When the mailer cannot send; the mail is then marked failed.
+     * @throws TransportExceptionInterface When the transport cannot send; the mail is then marked failed.
      */
     public function sendNow(string $title, string $body, array $receiver, string $storedBody): Mail
     {
@@ -106,7 +118,7 @@ class MailService
         $email = $this->mailEmailFactory->createEmail($mail, $body);
 
         try {
-            $this->mailer->send($email);
+            $this->transport->send($email);
         } catch (TransportExceptionInterface $exception) {
             $mail->setStatus(MailStatus::FAILED);
             $this->mailRepository->save($mail, true);

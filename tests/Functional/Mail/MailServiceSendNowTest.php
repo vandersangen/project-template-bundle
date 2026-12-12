@@ -7,7 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Mail;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Mailer\Exception\TransportException;
-use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
 use VanDerSangen\ProjectTemplateBundle\Mail\Enum\MailStatus;
 use VanDerSangen\ProjectTemplateBundle\Mail\Repository\MailRepository;
@@ -34,13 +34,13 @@ class MailServiceSendNowTest extends KernelTestCase
     public function testSendNowSendsTheRealBodyAndStoresTheMaskedOne(): void
     {
         $sent = [];
-        $mailer = $this->createMock(MailerInterface::class);
-        $mailer->method('send')->willReturnCallback(static function (Email $email) use (&$sent): void {
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->method('send')->willReturnCallback(static function (Email $email) use (&$sent): void {
             $sent[] = $email;
         });
         $this->queueService->expects(self::never())->method('dispatch');
 
-        $service = $this->createService($mailer);
+        $service = $this->createService($transport);
 
         $mail = $service->sendNow('Je inlogcode', '<p>123456</p>', ['a@example.nl'], '<p>••••••</p>');
 
@@ -56,9 +56,9 @@ class MailServiceSendNowTest extends KernelTestCase
 
     public function testSendNowMarksFailedAndRethrowsOnTransportError(): void
     {
-        $mailer = $this->createMock(MailerInterface::class);
-        $mailer->method('send')->willThrowException(new TransportException('down'));
-        $service = $this->createService($mailer);
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->method('send')->willThrowException(new TransportException('down'));
+        $service = $this->createService($transport);
 
         try {
             $service->sendNow('Je inlogcode', '<p>123456</p>', ['b@example.nl'], '<p>••••••</p>');
@@ -70,13 +70,13 @@ class MailServiceSendNowTest extends KernelTestCase
         }
     }
 
-    private function createService(MailerInterface $mailer): MailService
+    private function createService(TransportInterface $transport): MailService
     {
         return new MailService(
             $this->queueService,
             $this->mailRepository,
             'noreply@example.com',
-            $mailer,
+            $transport,
             new MailEmailFactory(),
         );
     }

@@ -10,7 +10,7 @@ use LogicException;
 use OTPHP\TOTP;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
-use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
@@ -360,8 +360,8 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         CredentialEncryptor $credentialEncryptor,
         MailRepository $mailRepository,
     ): EmailTwoFactorCodeService {
-        $mailer = $this->createMock(MailerInterface::class);
-        $mailer->method('send')->willReturnCallback(function (Email $email): void {
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->method('send')->willReturnCallback(function (Email $email): void {
             $this->sentEmails[] = $email;
         });
 
@@ -369,7 +369,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             $this->createMock(QueueService::class),
             $mailRepository,
             'noreply@example.com',
-            $mailer,
+            $transport,
             new MailEmailFactory(),
         );
 

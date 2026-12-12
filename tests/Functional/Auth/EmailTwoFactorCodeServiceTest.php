@@ -10,7 +10,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Mailer\Exception\TransportException;
-use Symfony\Component\Mailer\MailerInterface;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
@@ -344,8 +344,8 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
 
     private function service(): EmailTwoFactorCodeService
     {
-        $mailer = $this->createMock(MailerInterface::class);
-        $mailer->method('send')->willReturnCallback(function (Email $email): void {
+        $transport = $this->createMock(TransportInterface::class);
+        $transport->method('send')->willReturnCallback(function (Email $email): void {
             if ($this->mailerFails) {
                 throw new TransportException('Connection refused.');
             }
@@ -357,7 +357,7 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
             $this->createMock(QueueService::class),
             $this->mailRepository,
             'noreply@example.com',
-            $mailer,
+            $transport,
             new MailEmailFactory(),
         );
 

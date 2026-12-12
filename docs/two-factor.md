@@ -48,7 +48,10 @@ renderer. De renderer wordt ook aangeroepen met een masker (`••••••`
 `mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
 
 De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
-waard is. De code staat nergens leesbaar: niet in een log, niet in `mails`.
+waard is. `sendNow()` verstuurt via de transports zelf (`mailer.transports`), niet via `MailerInterface`; ook een
+project dat `Symfony\Component\Mailer\Messenger\SendEmailMessage` naar een async transport routeert, zet de code dus
+niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503. De code staat nergens leesbaar: niet
+in een log, niet in `mails`, niet in de queue.
 
 ## Routes
 

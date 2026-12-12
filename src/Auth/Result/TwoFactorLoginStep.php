@@ -17,12 +17,15 @@ final readonly class TwoFactorLoginStep
      * @param TwoFactorMethodType|null        $method       The confirmed method whose code is asked for, or null.
      * @param string|null                     $challenge    The login or setup challenge, or null when complete.
      * @param array<int, TwoFactorMethodType> $setupMethods The methods the account may set up, when required.
+     * @param bool|null                       $codeSent     For the method by mail whether a new code was mailed;
+     *                                                      null for other steps and methods.
      */
     private function __construct(
         public TwoFactorLoginStepType $type,
         public ?TwoFactorMethodType $method,
         public ?string $challenge,
         public array $setupMethods,
+        public ?bool $codeSent = null,
     ) {
     }
 
@@ -35,14 +38,17 @@ final readonly class TwoFactorLoginStep
     }
 
     /**
-     * @param TwoFactorMethodType $method    The confirmed method; for the method by mail the code is sent already.
+     * @param TwoFactorMethodType $method    The confirmed method.
      * @param string              $challenge The login challenge.
+     * @param bool|null           $codeSent  For the method by mail whether a new code was mailed now; false when the
+     *                                       previous one still counts or the hourly limit is reached, so only an
+     *                                       earlier code or a backup code can be used. Null for an app.
      *
-     * @return self A code of the confirmed method is asked for.
+     * @return self A code of the confirmed method, or a backup code, is asked for.
      */
-    public static function codeRequired(TwoFactorMethodType $method, string $challenge): self
+    public static function codeRequired(TwoFactorMethodType $method, string $challenge, ?bool $codeSent = null): self
     {
-        return new self(TwoFactorLoginStepType::CODE_REQUIRED, $method, $challenge, []);
+        return new self(TwoFactorLoginStepType::CODE_REQUIRED, $method, $challenge, [], $codeSent);
     }
 
     /**

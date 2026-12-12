@@ -54,12 +54,49 @@ class AuthServiceTwoFactorTest extends TestCase
     public function testCodeRequiredStepGivesTheMethodAndChallengeAndNoToken(): void
     {
         $this->loginService->method('startAfterPassword')
-            ->willReturn(TwoFactorLoginStep::codeRequired(TwoFactorMethodType::EMAIL, 'login-challenge'));
+            ->willReturn(TwoFactorLoginStep::codeRequired(TwoFactorMethodType::EMAIL, 'login-challenge', false));
 
         $result = $this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', self::PASSWORD);
 
         $this->assertSame(
-            ['twoFactorRequired' => true, 'method' => 'email', 'challenge' => 'login-challenge'],
+            ['twoFactorRequired' => true, 'method' => 'email', 'challenge' => 'login-challenge', 'codeSent' => false],
+            $result,
+        );
+    }
+
+    public function testCodeRequiredStepOfAnAppSaysNothingAboutAMail(): void
+    {
+        $this->loginService->method('startAfterPassword')
+            ->willReturn(TwoFactorLoginStep::codeRequired(TwoFactorMethodType::TOTP, 'login-challenge'));
+
+        $result = $this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', self::PASSWORD);
+
+        $this->assertSame(
+            ['twoFactorRequired' => true, 'method' => 'totp', 'challenge' => 'login-challenge'],
+            $result,
+        );
+    }
+
+    public function testRegisterOfARequiredUserTypeGivesTheSetupStepAndNoToken(): void
+    {
+        $this->loginService->method('startAfterPassword')->willReturn(TwoFactorLoginStep::setupRequired(
+            'setup-challenge',
+            [TwoFactorMethodType::TOTP],
+        ));
+        $userService = $this->createMock(UserService::class);
+        $userService->method('findByEmail')->willReturn(null);
+        $userService->method('createUser')->willReturn($this->user);
+        $authService = new AuthService(
+            $userService,
+            $this->jwtManagerNeverCalled(),
+            $this->createMock(AuthMailSenderInterface::class),
+            $this->loginService,
+        );
+
+        $result = $authService->register('user@qonnecthub.nl', self::PASSWORD, 'Two', 'Factor');
+
+        $this->assertSame(
+            ['twoFactorSetupRequired' => true, 'challenge' => 'setup-challenge', 'methods' => ['totp']],
             $result,
         );
     }

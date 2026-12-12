@@ -25,6 +25,41 @@ class RequiredTwoFactorFlowTest extends WebTestCase
         $this->client = static::createClient();
     }
 
+    public function testRegisterAsksForASetupAndGivesNoToken(): void
+    {
+        $register = $this->json('POST', '/api/auth/register', body: [
+            'email' => sprintf('required-%s@example.nl', uniqid()),
+            'password' => self::PASSWORD,
+            'firstName' => 'Required',
+            'lastName' => 'Member',
+        ]);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_CREATED);
+        self::assertTrue($register['twoFactorSetupRequired']);
+        self::assertIsString($register['challenge']);
+        self::assertSame(['totp', 'email'], $register['methods']);
+        self::assertArrayNotHasKey('token', $register);
+    }
+
+    public function testRegisterChallengeSetsUpAMethodAndGivesAToken(): void
+    {
+        $challenge = $this->json('POST', '/api/auth/register', body: [
+            'email' => sprintf('required-%s@example.nl', uniqid()),
+            'password' => self::PASSWORD,
+            'firstName' => 'Required',
+            'lastName' => 'Member',
+        ])['challenge'];
+
+        $setup = $this->json('POST', '/api/auth/2fa/setup', body: ['challenge' => $challenge, 'method' => 'totp']);
+        $confirm = $this->json('POST', '/api/auth/2fa/setup/confirm', body: [
+            'challenge' => $challenge,
+            'code' => TOTP::createFromSecret($setup['secret'])->now(),
+        ]);
+
+        self::assertResponseIsSuccessful();
+        self::assertArrayHasKey('token', $confirm);
+    }
+
     public function testLoginAsksForASetupAndGivesNoToken(): void
     {
         $login = $this->login($this->register());

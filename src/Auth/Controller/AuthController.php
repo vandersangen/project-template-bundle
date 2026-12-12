@@ -45,8 +45,6 @@ class AuthController extends AbstractController
             $result = $this->authService->login($email, $password);
         } catch (NoTwoFactorEmailAddressException) {
             return $this->noEmailAddressResponse();
-        } catch (TooManyTwoFactorCodesException $exception) {
-            return $this->retryLaterResponse($exception->retryAfterSeconds);
         } catch (TwoFactorCodeNotSentException) {
             return $this->codeNotSentResponse();
         }

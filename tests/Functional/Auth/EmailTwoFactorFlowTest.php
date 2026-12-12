@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Auth;
 
+use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -46,6 +47,7 @@ class EmailTwoFactorFlowTest extends WebTestCase
         $login = $this->login($enrolled['email']);
         self::assertTrue($login['twoFactorRequired']);
         self::assertSame('email', $login['method']);
+        self::assertTrue($login['codeSent']);
         self::assertArrayNotHasKey('token', $login);
         $code = $this->codeFromLastMail();
 
@@ -112,6 +114,27 @@ class EmailTwoFactorFlowTest extends WebTestCase
             'challenge' => $login['challenge'],
             'code' => $code,
         ]);
+        self::assertArrayHasKey('token', $verify);
+    }
+
+    public function testLoginAfterTheHourlyCodeLimitStillGivesAChallengeForABackupCode(): void
+    {
+        $enrolled = $this->enrollEmail();
+        $this->storeEarlierLoginCodes($enrolled['email'], 4);
+
+        $login = $this->login($enrolled['email']);
+
+        self::assertResponseIsSuccessful();
+        self::assertTrue($login['twoFactorRequired']);
+        self::assertSame('email', $login['method']);
+        self::assertFalse($login['codeSent']);
+        self::assertSame(0, $this->countCodeMails());
+
+        $verify = $this->json('POST', '/api/auth/2fa/verify', body: [
+            'challenge' => $login['challenge'],
+            'code' => $enrolled['backupCodes'][0],
+        ]);
+        self::assertResponseIsSuccessful();
         self::assertArrayHasKey('token', $verify);
     }
 
@@ -302,6 +325,31 @@ class EmailTwoFactorFlowTest extends WebTestCase
         }
 
         return $codeMails;
+    }
+
+    /**
+     * Stores login codes made two minutes ago, so together with the setup code they count towards max_per_hour
+     * without making the next code too soon.
+     *
+     * @param string $email The address of the user.
+     * @param int    $count How many codes to store.
+     */
+    private function storeEarlierLoginCodes(string $email, int $count): void
+    {
+        $connection = static::getContainer()->get(Connection::class);
+        $userId = (int) $connection->fetchOne('SELECT id FROM users WHERE email = ?', [$email]);
+        $createdAt = new DateTimeImmutable('-2 minutes');
+
+        for ($stored = 0; $stored < $count; $stored++) {
+            $connection->insert('two_factor_codes', [
+                'user_id' => $userId,
+                'purpose' => 'login',
+                'code_hash' => str_repeat('0', 64),
+                'expires_at' => $createdAt->modify('+10 minutes')->format('Y-m-d H:i:s'),
+                'attempts' => 0,
+                'created_at' => $createdAt->format('Y-m-d H:i:s'),
+            ]);
+        }
     }
 
     private function attemptsOnLatestLoginCode(string $email): int

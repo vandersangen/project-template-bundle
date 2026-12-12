@@ -54,7 +54,6 @@ class AuthService
      *
      * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
      * @throws NoTwoFactorEmailAddressException  When the method by mail is confirmed but the user has no address.
-     * @throws TooManyTwoFactorCodesException    When the user got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException     When the mail with the login code could not be sent.
      */
     public function login(string $email, #[SensitiveParameter] string $password): ?array
@@ -161,11 +160,7 @@ class AuthService
     {
         return match ($step->type) {
             TwoFactorLoginStepType::COMPLETE => $this->issueToken($user),
-            TwoFactorLoginStepType::CODE_REQUIRED => [
-                'twoFactorRequired' => true,
-                'method' => $step->method?->value,
-                'challenge' => $step->challenge,
-            ],
+            TwoFactorLoginStepType::CODE_REQUIRED => $this->codeRequiredPayload($step),
             TwoFactorLoginStepType::SETUP_REQUIRED => [
                 'twoFactorSetupRequired' => true,
                 'challenge' => $step->challenge,
@@ -175,6 +170,26 @@ class AuthService
                 ),
             ],
         };
+    }
+
+    /**
+     * @param TwoFactorLoginStep $step The step that asks for a code.
+     *
+     * @return array<string, mixed> The JSON payload; `codeSent` only for the method by mail.
+     */
+    private function codeRequiredPayload(TwoFactorLoginStep $step): array
+    {
+        $payload = [
+            'twoFactorRequired' => true,
+            'method' => $step->method?->value,
+            'challenge' => $step->challenge,
+        ];
+
+        if ($step->codeSent !== null) {
+            $payload['codeSent'] = $step->codeSent;
+        }
+
+        return $payload;
     }
 
     /**
@@ -190,23 +205,39 @@ class AuthService
         ];
     }
 
-    public function register(string $email, string $password, string $firstName, string $lastName): ?array
-    {
+    /**
+     * Creates a user and signs it in, as login() would after a valid password: a user type that requires two-factor
+     * gets the setup step instead of a token.
+     *
+     * @param string $email     The address.
+     * @param string $password  The password.
+     * @param string $firstName The first name.
+     * @param string $lastName  The last name.
+     *
+     * @return array<string, mixed>|null A {token, user} payload, or {twoFactorSetupRequired, challenge, methods};
+     *                                   null when the address exists already.
+     *
+     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
+     * @throws NoTwoFactorEmailAddressException  When the step would mail a code to a user without an address.
+     * @throws TwoFactorCodeNotSentException     When the step would mail a code that could not be sent.
+     */
+    public function register(
+        string $email,
+        #[SensitiveParameter] string $password,
+        string $firstName,
+        string $lastName,
+    ): ?array {
         $existingUser = $this->userService->findByEmail($email);
+
         if ($existingUser) {
             return null;
         }
 
         $user = $this->userService->createUser($email, $password, $firstName, $lastName);
-
-        $token = $this->jwtManager->create($user);
-
+        $payload = $this->payloadOfStep($user, $this->twoFactorLoginService->startAfterPassword($user));
         $this->authMailSender->sendWelcome($user);
 
-        return [
-            'token' => $token,
-            'user' => $user->toArray(),
-        ];
+        return $payload;
     }
 
     public function forgotPassword(string $email): ?string

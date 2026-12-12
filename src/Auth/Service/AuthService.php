@@ -54,8 +54,6 @@ class AuthService
      *                                   first (see startTwoFactorSetup); null on invalid credentials.
      *
      * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
-     * @throws NoTwoFactorEmailAddressException  When the method by mail is confirmed but the user has no address.
-     * @throws TwoFactorCodeNotSentException     When the mail with the login code could not be sent.
      */
     public function login(string $email, #[SensitiveParameter] string $password): ?array
     {

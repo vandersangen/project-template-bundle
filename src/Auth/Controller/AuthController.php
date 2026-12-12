@@ -41,13 +41,7 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'Email and password are required'], 400);
         }
 
-        try {
-            $result = $this->authService->login($email, $password);
-        } catch (NoTwoFactorEmailAddressException) {
-            return $this->noEmailAddressResponse();
-        } catch (TwoFactorCodeNotSentException) {
-            return $this->codeNotSentResponse();
-        }
+        $result = $this->authService->login($email, $password);
 
         if (!$result) {
             return $this->json(['error' => 'Invalid credentials'], 401);

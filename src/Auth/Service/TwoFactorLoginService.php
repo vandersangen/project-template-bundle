@@ -48,16 +48,15 @@ readonly class TwoFactorLoginService
 
     /**
      * Decides what a login needs after a valid password. For the method by mail the code is mailed now, unless a code
-     * was mailed less than resend_after_seconds ago or the hourly limit is reached: then no new code is sent, and
-     * the step says so, but the login still gets its challenge for an earlier code or a backup code.
+     * was mailed less than resend_after_seconds ago, the hourly limit is reached, the account has no address or the
+     * mail could not be sent: then no new code is sent, and the step says so, but the login still gets its challenge
+     * for an earlier code, a resend or a backup code.
      *
      * @param TwoFactorSubject $subject The account whose password was valid.
      *
      * @return TwoFactorLoginStep Complete, a code of the confirmed method, or a setup first.
      *
      * @throws UnknownTwoFactorUserTypeException When the account's user type is not configured.
-     * @throws NoTwoFactorEmailAddressException  When the method by mail is confirmed but the account has no address.
-     * @throws TwoFactorCodeNotSentException     When the mail with the code could not be sent.
      */
     public function startAfterPassword(TwoFactorSubject $subject): TwoFactorLoginStep
     {
@@ -226,22 +225,24 @@ readonly class TwoFactorLoginService
     }
 
     /**
-     * Mails a login code unless a limit says no. The login goes on either way: a code mailed moments ago still
-     * counts, and a backup code always works, so a limit reached by someone who knows the password never locks the
-     * owner out.
+     * Mails a login code unless a limit says no or the mail cannot go out. The login goes on either way: a code
+     * mailed moments ago still counts, a resend can be tried later, and a backup code always works, so a limit
+     * reached by someone who knows the password, or a mail server that is down, never locks the owner out.
      *
      * @param TwoFactorSubject $subject The account.
      *
      * @return bool Whether a new code was mailed.
-     *
-     * @throws NoTwoFactorEmailAddressException When the account has no mail address.
-     * @throws TwoFactorCodeNotSentException    When the mail with the code could not be sent.
      */
     private function sendLoginCodeWhenAllowed(TwoFactorSubject $subject): bool
     {
         try {
             $this->emailCodeService->sendCode($subject, TwoFactorPurpose::LOGIN);
-        } catch (TwoFactorCodeResendTooSoonException | TooManyTwoFactorCodesException) {
+        } catch (
+            TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | NoTwoFactorEmailAddressException
+            | TwoFactorCodeNotSentException
+        ) {
             return false;
         }
 

@@ -201,17 +201,27 @@ class EmailTwoFactorFlowTest extends WebTestCase
         self::assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
     }
 
-    public function testLoginWhoseCodeCannotBeMailedIsServiceUnavailable(): void
+    public function testLoginWhoseCodeCannotBeMailedStillGivesAChallengeForABackupCode(): void
     {
         $this->client->disableReboot();
-        $email = $this->createUserWithConfirmedEmailMethod();
+        $email = $this->createUserWithConfirmedEmailMethod(['ab12cd34ef']);
         static::getContainer()->set('mailer.default_transport', $this->failingTransport());
 
         $login = $this->login($email);
 
-        self::assertResponseStatusCodeSame(Response::HTTP_SERVICE_UNAVAILABLE);
-        self::assertArrayHasKey('error', $login);
+        self::assertResponseIsSuccessful();
         self::assertArrayNotHasKey('token', $login);
+        self::assertTrue($login['twoFactorRequired']);
+        self::assertSame('email', $login['method']);
+        self::assertFalse($login['codeSent']);
+
+        $verified = $this->json('POST', '/api/auth/2fa/verify', body: [
+            'challenge' => $login['challenge'],
+            'code' => 'ab12-cd34-ef',
+        ]);
+
+        self::assertResponseIsSuccessful();
+        self::assertArrayHasKey('token', $verified);
     }
 
     /**
@@ -267,7 +277,12 @@ class EmailTwoFactorFlowTest extends WebTestCase
         return ['email' => $email, 'token' => $token, 'backupCodes' => $enable['backupCodes']];
     }
 
-    private function createUserWithConfirmedEmailMethod(): string
+    /**
+     * @param array<int, string> $plainBackupCodes The backup codes the method gets, as handed out.
+     *
+     * @return string The address of the new user.
+     */
+    private function createUserWithConfirmedEmailMethod(array $plainBackupCodes = []): string
     {
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
 
@@ -279,7 +294,10 @@ class EmailTwoFactorFlowTest extends WebTestCase
         $entityManager->persist($user);
 
         $method = new TwoFactorMethod($user, TwoFactorMethodType::EMAIL);
-        $method->confirm([]);
+        $method->confirm(array_map(
+            static fn (string $plainBackupCode): string => password_hash($plainBackupCode, PASSWORD_DEFAULT),
+            $plainBackupCodes,
+        ));
         $entityManager->persist($method);
         $entityManager->flush();
 

@@ -36,8 +36,9 @@ alle consumers bij hun eerstvolgende `composer update`.
     verloren.
   - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
     (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
-  - Een login binnen `resend_after_seconds` na een eerdere code, of na het uurlimiet, stuurt geen nieuwe code maar
-    geeft de challenge met `codeSent: false`.
+  - Een login binnen `resend_after_seconds` na een eerdere code, na het uurlimiet, zonder mailadres of met een mail die
+    niet weg kan, stuurt geen nieuwe code maar geeft de challenge met `codeSent: false` (een backup-code of later
+    `resend` werkt nog).
   - 2FA voor super-admins kan alleen via de services: de form-login `/super-admin/login` van de bundle dwingt de modus
     niet af. Een project dat super-admins op `required` zet, importeert die login niet maar gebruikt een eigen login
     met `TwoFactorLoginService` (`docs/two-factor.md`).

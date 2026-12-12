@@ -55,7 +55,7 @@ renderer. De renderer wordt ook aangeroepen met een masker (`••••••`
 De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
 waard is. `sendNow()` verstuurt via de transports zelf (`mailer.transports`), niet via `MailerInterface`; ook een
 project dat `Symfony\Component\Mailer\Messenger\SendEmailMessage` naar een async transport routeert, zet de code dus
-niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503. De code staat nergens leesbaar: niet
+niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503 (bij inloggen niet: zie hieronder). De code staat nergens leesbaar: niet
 in een log, niet in `mails`, niet in de queue.
 
 ## Routes
@@ -91,13 +91,15 @@ Foutantwoorden:
 | 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode. |
 | 422 | Mailmethode voor een account zonder mailadres. |
 | 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt (met `Retry-After` en `retryAfter`). |
-| 503 | De mail met de code kon niet worden verstuurd. |
+| 503 | De mail met de code kon niet worden verstuurd (niet bij `/api/auth/login`, zie hieronder). |
 
 ### Gedrag bij inloggen
 
 - Binnen `resend_after_seconds` na een eerdere code stuurt een nieuwe login geen nieuwe code: het antwoord heeft
   `codeSent: false` (de eerdere code of een backup-code werkt nog). Hetzelfde bij het uurlimiet: de login geeft dan de
-  challenge met `codeSent: false`, geen 429. `codeSent` staat alleen bij de mailmethode.
+  challenge met `codeSent: false`, geen 429. Ook als de mail niet weg kan (geen 503) of het account geen mailadres
+  heeft (geen 422) gaat de login door met `codeSent: false`: een backup-code werkt, en `/api/auth/2fa/resend` kan het
+  later opnieuw proberen. `codeSent` staat alleen bij de mailmethode.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.

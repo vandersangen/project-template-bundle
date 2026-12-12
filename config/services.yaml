@@ -90,6 +90,16 @@ services:
         arguments:
             $senderEmail: '%project_template.mailer_sender%'
 
+    # Two-factor: which user type an account is, and the policy per type. A project overrides the resolver by
+    # aliasing the interface to its own implementation.
+    VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface:
+        alias: VanDerSangen\ProjectTemplateBundle\Auth\Service\DefaultTwoFactorUserTypeResolver
+
+    VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService:
+        arguments:
+            $userTypes: '%project_template.two_factor.user_types%'
+            $emailCode: '%project_template.two_factor.email_code%'
+
     # Auth-mail sender: default = render + send locally. A consuming project can
     # alias this interface to its own implementation (e.g. send via a central
     # branded mail service) to override.

@@ -76,6 +76,8 @@ class ProjectTemplateExtension extends Extension implements PrependExtensionInte
 
         // Two-factor authentication
         $container->setParameter('project_template.two_factor.issuer', $config['two_factor']['issuer']);
+        $container->setParameter('project_template.two_factor.user_types', $config['two_factor']['user_types']);
+        $container->setParameter('project_template.two_factor.email_code', $config['two_factor']['email_code']);
 
         // Store bundle directory for routing
         $container->setParameter('project_template.bundle_dir', dirname(__DIR__));

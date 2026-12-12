@@ -24,3 +24,9 @@ services:
         alias: VanDerSangen\ProjectTemplateBundle\Tests\App\FeatureFlag\TestFeatureFlagAudienceResolver
 
     VanDerSangen\ProjectTemplateBundle\Tests\App\FeatureFlag\TestFeatureFlagAudienceResolver: ~
+
+    # Which two-factor user type an account of the test app is.
+    VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface:
+        alias: VanDerSangen\ProjectTemplateBundle\Tests\App\Security\TestTwoFactorUserTypeResolver
+
+    VanDerSangen\ProjectTemplateBundle\Tests\App\Security\TestTwoFactorUserTypeResolver: ~

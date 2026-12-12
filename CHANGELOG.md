@@ -14,6 +14,8 @@ alle consumers bij hun eerstvolgende `composer update`.
   `bundle:two-factor:reset <user|super-admin> <e-mailadres|gebruikersnaam>` en een optioneel `email` op
   `SuperAdminUser`.
   - **Breaking, lees dit vóór het updaten:**
+    - Nieuwe vereiste dependency: `symfony/clock` (`^7.4 || ^8.0`, in `composer.json`); die komt bij elke consumer mee
+      bij `composer update`.
     - `User` heeft de acht TOTP-methodes niet meer: `isTotpEnabled`, `setTotpEnabled`, `getTotpSecret`,
       `setTotpSecret`, `getTotpPendingSecret`, `setTotpPendingSecret`, `getTotpBackupCodes`, `setTotpBackupCodes`. De
       kolommen `users.totp_*` zijn weg; de gegevens staan in `two_factor_methods`

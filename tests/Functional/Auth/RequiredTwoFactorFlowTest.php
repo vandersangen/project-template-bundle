@@ -9,6 +9,8 @@ use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Mime\Email;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorResetService;
+use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 
 /**
  * A user type whose mode is required (the test kernel's `member`, an address starting with `required-`) must set up
@@ -171,6 +173,65 @@ class RequiredTwoFactorFlowTest extends WebTestCase
         $this->json('POST', '/api/auth/2fa/setup', body: ['challenge' => $loginChallenge, 'method' => 'totp']);
 
         self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
+    }
+
+    public function testTokenOfARequiredUserWithAMethodIsRefreshed(): void
+    {
+        $enrolled = $this->enrollTotp();
+
+        $this->json('GET', '/api/profile/2fa/status', token: $enrolled['token']);
+
+        self::assertResponseIsSuccessful();
+        self::assertResponseHasHeader('X-Auth-Token');
+    }
+
+    public function testTokenOfARequiredUserIsNotRefreshedAfterDisable(): void
+    {
+        $enrolled = $this->enrollTotp();
+
+        $this->json(
+            'POST',
+            '/api/profile/2fa/disable',
+            body: ['code' => $enrolled['backupCodes'][0]],
+            token: $enrolled['token'],
+        );
+        self::assertResponseIsSuccessful();
+        self::assertResponseNotHasHeader('X-Auth-Token');
+
+        $this->json('GET', '/api/profile/2fa/status', token: $enrolled['token']);
+
+        self::assertResponseIsSuccessful();
+        self::assertResponseNotHasHeader('X-Auth-Token');
+    }
+
+    public function testTokenOfARequiredUserIsNotRefreshedAfterReset(): void
+    {
+        $enrolled = $this->enrollTotp();
+        $user = static::getContainer()->get(UserService::class)->findByEmail($enrolled['email']);
+        self::assertNotNull($user);
+        static::getContainer()->get(TwoFactorResetService::class)->resetTwoFactorOf($user);
+
+        $this->json('GET', '/api/profile/2fa/status', token: $enrolled['token']);
+
+        self::assertResponseIsSuccessful();
+        self::assertResponseNotHasHeader('X-Auth-Token');
+    }
+
+    /**
+     * @return array{email: string, token: string, backupCodes: list<string>}
+     */
+    private function enrollTotp(): array
+    {
+        $email = $this->register();
+        $challenge = $this->login($email)['challenge'];
+        $setup = $this->json('POST', '/api/auth/2fa/setup', body: ['challenge' => $challenge, 'method' => 'totp']);
+        $confirm = $this->json('POST', '/api/auth/2fa/setup/confirm', body: [
+            'challenge' => $challenge,
+            'code' => TOTP::createFromSecret($setup['secret'])->now(),
+        ]);
+        self::assertResponseIsSuccessful();
+
+        return ['email' => $email, 'token' => $confirm['token'], 'backupCodes' => $confirm['backupCodes']];
     }
 
     private function register(): string

@@ -24,8 +24,8 @@ alle consumers bij hun eerstvolgende `composer update`.
       `resolveUserId()`; de constructor vraagt een `ClockInterface`.
     - De binding van `$issuer` is van `TwoFactorController` naar `TwoFactorSetupService` verhuisd;
       `TwoFactorSetupService` vraagt nu ook een `TwoFactorPolicyService` en `startSetup()` kan
-      `TwoFactorNotAvailableException` gooien. `AuthService`, `TwoFactorController`, `MailService` en
-      `SendMailMessageHandler` kregen andere constructor-argumenten; dat raakt alleen code die ze met de hand
+      `TwoFactorNotAvailableException` gooien. `AuthService`, `TwoFactorController`, `MailService`,
+      `SendMailMessageHandler` en `JwtRefreshListener` kregen andere constructor-argumenten; dat raakt alleen code die ze met de hand
       aanmaakt. `TooManyTwoFactorCodesException` vraagt `retryAfterSeconds`.
     - `POST /api/auth/register` geeft voor een gebruikerstype met modus `required` geen token maar `201
       {twoFactorSetupRequired, challenge, methods}`.
@@ -40,6 +40,8 @@ alle consumers bij hun eerstvolgende `composer update`.
   - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
     (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
   - Een login binnen `resend_after_seconds` na een eerdere code stuurt geen nieuwe (`codeSent: false`).
+  - Modus `required`: een account zonder bevestigde methode (na uitzetten of reset) krijgt van `JwtRefreshListener` geen
+    nieuw `X-Auth-Token` meer; het lopende token loopt af en de volgende login vraagt eerst een methode.
 - **Cron: een cron in een andere tijdzone dan UTC draait weer op tijd.** `CronScheduleResolver::getNextRunAt()` gaf de
   volgende run terug in de tijdzone van de cron. Doctrine slaat `crons.next_run_at` op als kloktijd zonder zone, en
   `CronRepository::findDue()` vergelijkt die met nu in de standaardtijdzone van PHP. Een cron in `Europe/Amsterdam` liep

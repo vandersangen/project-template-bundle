@@ -33,6 +33,11 @@ Zonder config bestaat er één type `default` met modus `optional`; de `email_co
 
 Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit: hun methode blijft staan maar telt niet.
 
+Bij modus `required` geeft `JwtRefreshListener` geen nieuw token (`X-Auth-Token`) aan een account zonder bevestigde
+methode, bijvoorbeeld na `disable` of `bundle:two-factor:reset`. Het lopende token wordt niet ingetrokken maar loopt
+gewoon af; de volgende login vraagt eerst een methode in te stellen. Een gebruikerstype dat niet in de config staat
+krijgt ook geen nieuw token.
+
 ## De resolver
 
 `TwoFactorUserTypeResolverInterface::resolveUserTypeOf(TwoFactorSubject)` zegt bij welk type een account hoort. De

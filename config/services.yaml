@@ -34,6 +34,10 @@ services:
             - '../src/FeatureFlag/Attribute/'
             - '../src/FeatureFlag/DependencyInjection/'
             - '../src/FeatureFlag/Exception/'
+            - '../src/Auth/Entity/'
+            - '../src/Auth/Enum/'
+            - '../src/Auth/Result/'
+            - '../src/Auth/Exception/'
 
     # Controllers
     VanDerSangen\ProjectTemplateBundle\Api\Controller\:

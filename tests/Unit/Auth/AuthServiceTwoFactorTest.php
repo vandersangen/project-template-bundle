@@ -6,8 +6,12 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use OTPHP\TOTP;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
@@ -24,6 +28,7 @@ class AuthServiceTwoFactorTest extends TestCase
     private TotpService $totpService;
     private TwoFactorChallengeService $challengeService;
     private string $plainSecret;
+    private ?TwoFactorMethod $method = null;
 
     protected function setUp(): void
     {
@@ -69,9 +74,9 @@ class AuthServiceTwoFactorTest extends TestCase
     public function testVerifyWithValidTotpCodeReturnsToken(): void
     {
         $user = $this->makeUser(twoFactor: true);
-        $userService = $this->userService($user);
-        $userService->expects($this->never())->method('save');
-        $auth = $this->authService($userService, $this->jwtManager('jwt-ok'));
+        $methodRepository = $this->methodRepository();
+        $methodRepository->expects($this->never())->method('save');
+        $auth = $this->authService($this->userService($user), $this->jwtManager('jwt-ok'), $methodRepository);
 
         $challenge = $this->challengeService->mint(self::USER_ID);
         $code = TOTP::createFromSecret($this->plainSecret)->now();
@@ -108,14 +113,14 @@ class AuthServiceTwoFactorTest extends TestCase
         $codes = $this->totpService->generateBackupCodes();
         $user = $this->makeUser(twoFactor: true, backupHashes: $codes['hashed']);
 
-        $userService = $this->userService($user);
-        $userService->expects($this->once())
+        $methodRepository = $this->methodRepository();
+        $methodRepository->expects($this->once())
             ->method('save')
             ->with($this->callback(
-                static fn (User $saved): bool => count($saved->getTotpBackupCodes()) === 7,
+                static fn (TwoFactorMethod $saved): bool => count($saved->getBackupCodes() ?? []) === 7,
             ));
 
-        $auth = $this->authService($userService, $this->jwtManager('jwt-backup'));
+        $auth = $this->authService($this->userService($user), $this->jwtManager('jwt-backup'), $methodRepository);
         $challenge = $this->challengeService->mint(self::USER_ID);
 
         $result = $auth->verifyTwoFactor($challenge, $codes['plain'][0]);
@@ -150,9 +155,9 @@ class AuthServiceTwoFactorTest extends TestCase
         $idProperty->setValue($user, self::USER_ID);
 
         if ($twoFactor) {
-            $user->setTotpEnabled(true);
-            $user->setTotpSecret($this->totpService->encryptSecret($this->plainSecret));
-            $user->setTotpBackupCodes($backupHashes);
+            $this->method = new TwoFactorMethod($user, TwoFactorMethodType::TOTP);
+            $this->method->setTotpSecret($this->totpService->encryptSecret($this->plainSecret));
+            $this->method->confirm(array_values($backupHashes));
         }
 
         return $user;
@@ -183,14 +188,29 @@ class AuthServiceTwoFactorTest extends TestCase
         return $jwtManager;
     }
 
-    private function authService(UserService $userService, JWTTokenManagerInterface $jwtManager): AuthService
+    /**
+     * @return TwoFactorMethodRepository&MockObject
+     */
+    private function methodRepository(): TwoFactorMethodRepository
     {
+        $methodRepository = $this->createMock(TwoFactorMethodRepository::class);
+        $methodRepository->method('findMethodOf')->willReturnCallback(fn (): ?TwoFactorMethod => $this->method);
+
+        return $methodRepository;
+    }
+
+    private function authService(
+        UserService $userService,
+        JWTTokenManagerInterface $jwtManager,
+        ?TwoFactorMethodRepository $methodRepository = null,
+    ): AuthService {
         return new AuthService(
             $userService,
             $jwtManager,
             $this->createMock(AuthMailSenderInterface::class),
             $this->totpService,
             $this->challengeService,
+            $methodRepository ?? $this->methodRepository(),
         );
     }
 }

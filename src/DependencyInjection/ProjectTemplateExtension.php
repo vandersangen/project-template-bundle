@@ -159,6 +159,13 @@ class ProjectTemplateExtension extends Extension implements PrependExtensionInte
                         'prefix' => 'VanDerSangen\\ProjectTemplateBundle\\FeatureFlag\\Entity',
                         'alias' => 'ProjectTemplateBundleFeatureFlag',
                     ],
+                    'ProjectTemplateBundleAuth' => [
+                        'type' => 'attribute',
+                        'is_bundle' => false,
+                        'dir' => $bundleDir . '/Auth/Entity',
+                        'prefix' => 'VanDerSangen\\ProjectTemplateBundle\\Auth\\Entity',
+                        'alias' => 'ProjectTemplateBundleAuth',
+                    ],
                 ],
             ],
         ]);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\User\Entity;
 
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 use VanDerSangen\ProjectTemplateBundle\User\Repository\UserRepository;
 use DateTimeImmutable;
 use Doctrine\ORM\Mapping as ORM;
@@ -12,7 +14,7 @@ use Symfony\Component\Security\Core\User\UserInterface;
 
 #[ORM\Entity(repositoryClass: UserRepository::class)]
 #[ORM\Table(name: 'users')]
-class User implements UserInterface, PasswordAuthenticatedUserInterface
+class User implements UserInterface, PasswordAuthenticatedUserInterface, TwoFactorSubject
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]
@@ -42,36 +44,6 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     #[ORM\Column(nullable: true)]
     private ?DateTimeImmutable $resetTokenExpiresAt = null;
-
-    /**
-     * Whether TOTP two-factor authentication is active for this account.
-     */
-    #[ORM\Column(options: ['default' => false])]
-    private bool $totpEnabled = false;
-
-    /**
-     * The confirmed TOTP secret, encrypted at rest (see TotpService). Only set
-     * once enrollment is completed; null while 2FA is disabled.
-     */
-    #[ORM\Column(length: 255, nullable: true)]
-    private ?string $totpSecret = null;
-
-    /**
-     * A TOTP secret generated during enrollment but not yet confirmed with a
-     * valid code. Encrypted at rest. Promoted to totpSecret on enable, cleared
-     * on disable or a fresh setup.
-     */
-    #[ORM\Column(length: 255, nullable: true)]
-    private ?string $totpPendingSecret = null;
-
-    /**
-     * One-time recovery codes, stored as password hashes. Each hash is removed
-     * as its code is consumed. Null while 2FA is disabled.
-     *
-     * @var list<string>|null
-     */
-    #[ORM\Column(type: 'json', nullable: true)]
-    private ?array $totpBackupCodes = null;
 
     public function __construct()
     {
@@ -171,54 +143,19 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
         return $this;
     }
 
-    public function isTotpEnabled(): bool
+    public function getTwoFactorOwnerType(): TwoFactorOwnerType
     {
-        return $this->totpEnabled;
+        return TwoFactorOwnerType::USER;
     }
 
-    public function setTotpEnabled(bool $totpEnabled): static
+    public function getTwoFactorEmail(): ?string
     {
-        $this->totpEnabled = $totpEnabled;
-        return $this;
+        return $this->email;
     }
 
-    public function getTotpSecret(): ?string
+    public function getTwoFactorAccountName(): string
     {
-        return $this->totpSecret;
-    }
-
-    public function setTotpSecret(?string $totpSecret): static
-    {
-        $this->totpSecret = $totpSecret;
-        return $this;
-    }
-
-    public function getTotpPendingSecret(): ?string
-    {
-        return $this->totpPendingSecret;
-    }
-
-    public function setTotpPendingSecret(?string $totpPendingSecret): static
-    {
-        $this->totpPendingSecret = $totpPendingSecret;
-        return $this;
-    }
-
-    /**
-     * @return list<string>|null
-     */
-    public function getTotpBackupCodes(): ?array
-    {
-        return $this->totpBackupCodes;
-    }
-
-    /**
-     * @param list<string>|null $totpBackupCodes
-     */
-    public function setTotpBackupCodes(?array $totpBackupCodes): static
-    {
-        $this->totpBackupCodes = $totpBackupCodes;
-        return $this;
+        return (string) $this->email;
     }
 
     public function toArray(): array

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use SensitiveParameter;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
@@ -18,6 +21,7 @@ class AuthService
         private readonly AuthMailSenderInterface $authMailSender,
         private readonly TotpService $totpService,
         private readonly TwoFactorChallengeService $challengeService,
+        private readonly TwoFactorMethodRepository $twoFactorMethodRepository,
     ) {
     }
 
@@ -37,7 +41,7 @@ class AuthService
             return null;
         }
 
-        if ($user->isTotpEnabled()) {
+        if ($this->findConfirmedTotpMethodOf($user) !== null) {
             return [
                 'twoFactorRequired' => true,
                 'challenge' => $this->challengeService->mint((int) $user->getId()),
@@ -60,25 +64,41 @@ class AuthService
         }
 
         $user = $this->userService->findById($userId);
-        if (!$user || !$user->isTotpEnabled() || $user->getTotpSecret() === null) {
+        if (!$user) {
             return null;
         }
 
-        $secret = $this->totpService->decryptSecret($user->getTotpSecret());
+        $method = $this->findConfirmedTotpMethodOf($user);
+        if ($method === null || $method->getTotpSecret() === null) {
+            return null;
+        }
+
+        $secret = $this->totpService->decryptSecret($method->getTotpSecret());
         if ($this->totpService->verifyCode($secret, $code)) {
             return $this->issueToken($user);
         }
 
         // Fall back to a one-time recovery code.
-        $remaining = $this->totpService->consumeBackupCode($user->getTotpBackupCodes() ?? [], $code);
+        $remaining = $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code);
         if ($remaining !== null) {
-            $user->setTotpBackupCodes($remaining);
-            $this->userService->save($user);
+            $method->replaceBackupCodes($remaining);
+            $this->twoFactorMethodRepository->save($method);
 
             return $this->issueToken($user);
         }
 
         return null;
+    }
+
+    private function findConfirmedTotpMethodOf(User $user): ?TwoFactorMethod
+    {
+        $method = $this->twoFactorMethodRepository->findMethodOf($user);
+
+        if ($method === null || !$method->isConfirmed() || $method->getMethod() !== TwoFactorMethodType::TOTP) {
+            return null;
+        }
+
+        return $method;
     }
 
     /**

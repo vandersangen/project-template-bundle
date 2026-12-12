@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Controller;
 
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
-use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -25,7 +27,7 @@ class TwoFactorController extends AbstractController
 {
     public function __construct(
         private readonly TotpService $totpService,
-        private readonly UserService $userService,
+        private readonly TwoFactorMethodRepository $twoFactorMethodRepository,
         private readonly string $issuer,
     ) {
     }
@@ -38,7 +40,7 @@ class TwoFactorController extends AbstractController
             return $this->json(['error' => 'Authentication required'], Response::HTTP_UNAUTHORIZED);
         }
 
-        return $this->json(['enabled' => $user->isTotpEnabled()]);
+        return $this->json(['enabled' => $this->findConfirmedMethodOf($user) !== null]);
     }
 
     #[Route('/api/profile/2fa/setup', name: 'profile_2fa_setup', methods: ['POST'])]
@@ -49,16 +51,24 @@ class TwoFactorController extends AbstractController
             return $this->json(['error' => 'Authentication required'], Response::HTTP_UNAUTHORIZED);
         }
 
-        if ($user->isTotpEnabled()) {
+        $existingMethod = $this->twoFactorMethodRepository->findMethodOf($user);
+
+        if ($existingMethod !== null && $existingMethod->isConfirmed()) {
             return $this->json(
                 ['error' => 'Two-factor authentication is already enabled'],
                 Response::HTTP_CONFLICT,
             );
         }
 
+        // A setup that was started but not confirmed is replaced.
+        if ($existingMethod !== null) {
+            $this->twoFactorMethodRepository->remove($existingMethod);
+        }
+
         $secret = $this->totpService->generateSecret();
-        $user->setTotpPendingSecret($this->totpService->encryptSecret($secret));
-        $this->userService->save($user);
+        $method = new TwoFactorMethod($user, TwoFactorMethodType::TOTP);
+        $method->setTotpSecret($this->totpService->encryptSecret($secret));
+        $this->twoFactorMethodRepository->save($method);
 
         return $this->json([
             'secret' => $secret,
@@ -78,15 +88,17 @@ class TwoFactorController extends AbstractController
             return $this->json(['error' => 'Authentication required'], Response::HTTP_UNAUTHORIZED);
         }
 
-        if ($user->isTotpEnabled()) {
+        $method = $this->twoFactorMethodRepository->findMethodOf($user);
+
+        if ($method !== null && $method->isConfirmed()) {
             return $this->json(
                 ['error' => 'Two-factor authentication is already enabled'],
                 Response::HTTP_CONFLICT,
             );
         }
 
-        $pending = $user->getTotpPendingSecret();
-        if ($pending === null) {
+        $pending = $method?->getMethod() === TwoFactorMethodType::TOTP ? $method->getTotpSecret() : null;
+        if ($method === null || $pending === null) {
             return $this->json(['error' => 'Start setup before enabling'], Response::HTTP_BAD_REQUEST);
         }
 
@@ -102,11 +114,8 @@ class TwoFactorController extends AbstractController
 
         $backupCodes = $this->totpService->generateBackupCodes();
 
-        $user->setTotpSecret($pending);
-        $user->setTotpPendingSecret(null);
-        $user->setTotpBackupCodes($backupCodes['hashed']);
-        $user->setTotpEnabled(true);
-        $this->userService->save($user);
+        $method->confirm($backupCodes['hashed']);
+        $this->twoFactorMethodRepository->save($method);
 
         // Backup codes are returned exactly once — the plaintext is never stored.
         return $this->json(['backupCodes' => $backupCodes['plain']]);
@@ -120,7 +129,9 @@ class TwoFactorController extends AbstractController
             return $this->json(['error' => 'Authentication required'], Response::HTTP_UNAUTHORIZED);
         }
 
-        if (!$user->isTotpEnabled() || $user->getTotpSecret() === null) {
+        $method = $this->findConfirmedMethodOf($user);
+        $totpSecret = $method?->getTotpSecret();
+        if ($method === null || $totpSecret === null) {
             return $this->json(['enabled' => false]);
         }
 
@@ -131,21 +142,24 @@ class TwoFactorController extends AbstractController
 
         // Require a valid current code (or a backup code) to switch 2FA off, so a
         // stolen but still-authenticated session cannot silently disable it.
-        $secret = $this->totpService->decryptSecret($user->getTotpSecret());
+        $secret = $this->totpService->decryptSecret($totpSecret);
         $validCode = $this->totpService->verifyCode($secret, $code)
-            || $this->totpService->consumeBackupCode($user->getTotpBackupCodes() ?? [], $code) !== null;
+            || $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code) !== null;
 
         if (!$validCode) {
             return $this->json(['error' => 'Invalid code'], Response::HTTP_BAD_REQUEST);
         }
 
-        $user->setTotpEnabled(false);
-        $user->setTotpSecret(null);
-        $user->setTotpPendingSecret(null);
-        $user->setTotpBackupCodes(null);
-        $this->userService->save($user);
+        $this->twoFactorMethodRepository->remove($method);
 
         return $this->json(['enabled' => false]);
+    }
+
+    private function findConfirmedMethodOf(User $user): ?TwoFactorMethod
+    {
+        $method = $this->twoFactorMethodRepository->findMethodOf($user);
+
+        return $method !== null && $method->isConfirmed() ? $method : null;
     }
 
     private function requireUser(): ?User

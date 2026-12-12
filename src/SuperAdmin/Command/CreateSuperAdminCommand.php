@@ -9,6 +9,7 @@ use RuntimeException;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
@@ -27,6 +28,16 @@ class CreateSuperAdminCommand extends Command
         private readonly UserPasswordHasherInterface $passwordHasher,
     ) {
         parent::__construct();
+    }
+
+    protected function configure(): void
+    {
+        $this->addOption(
+            'email',
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Mailadres voor de inlogcode per mail (optioneel)',
+        );
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -71,6 +82,7 @@ class CreateSuperAdminCommand extends Command
 
         $user = new SuperAdminUser();
         $user->setUsername($username);
+        $user->setEmail($this->emailOption($input));
         $user->setPassword($this->passwordHasher->hashPassword($user, $plainPassword));
 
         $this->entityManager->persist($user);
@@ -79,5 +91,17 @@ class CreateSuperAdminCommand extends Command
         $io->success(sprintf('Super-admin "%s" is succesvol aangemaakt.', $username));
 
         return Command::SUCCESS;
+    }
+
+    /**
+     * @param InputInterface $input The command input.
+     *
+     * @return string|null The given address, or null when none was given.
+     */
+    private function emailOption(InputInterface $input): ?string
+    {
+        $email = trim((string) $input->getOption('email'));
+
+        return $email === '' ? null : $email;
     }
 }

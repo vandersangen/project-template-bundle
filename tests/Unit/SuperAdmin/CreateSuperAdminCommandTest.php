@@ -59,6 +59,28 @@ class CreateSuperAdminCommandTest extends TestCase
         $this->assertStringContainsString('newadmin', $tester->getDisplay());
     }
 
+    public function testCreateSuperAdminStoresEmail(): void
+    {
+        $this->repository->method('findByUsername')->willReturn(null);
+        $this->passwordHasher->method('hashPassword')->willReturn('hashed_password');
+
+        $persisted = null;
+        $this->entityManager->expects($this->once())
+            ->method('persist')
+            ->willReturnCallback(static function (object $entity) use (&$persisted): void {
+                $persisted = $entity;
+            });
+
+        $tester = new CommandTester($this->command);
+        $tester->setInputs(['lars', 'StrongPass123!', 'StrongPass123!']);
+        $exitCode = $tester->execute(['--email' => 'lars@example.nl']);
+
+        $this->assertSame(Command::SUCCESS, $exitCode);
+        $this->assertInstanceOf(SuperAdminUser::class, $persisted);
+        $this->assertSame('lars@example.nl', $persisted->getTwoFactorEmail());
+        $this->assertSame('lars', $persisted->getTwoFactorAccountName());
+    }
+
     public function testFailsWhenUsernameAlreadyExists(): void
     {
         $existingUser = new SuperAdminUser();

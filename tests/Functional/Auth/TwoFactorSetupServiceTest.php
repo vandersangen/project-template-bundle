@@ -229,6 +229,21 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNull($this->methodRepository->findMethodOf($user));
     }
 
+    public function testWrongBackupCodeOnDisableCostsNoAttemptOnTheMailedCode(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->startSetup($user, TwoFactorMethodType::EMAIL);
+        $service->confirmSetup($user, $this->codeFromLastMail());
+        $this->emailCodeService->sendCode($user, TwoFactorPurpose::LOGIN);
+
+        $this->assertFalse($service->disable($user, '12345-67890'));
+
+        $this->entityManager->clear();
+        $loginCode = $this->codeRepository->findLatestCodeOf($user, TwoFactorPurpose::LOGIN);
+        $this->assertSame(0, $loginCode?->getAttempts());
+    }
+
     public function testDisableWithoutAConfirmedMethodReturnsFalse(): void
     {
         $user = $this->createUser();

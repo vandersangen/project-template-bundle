@@ -31,7 +31,7 @@ final readonly class EmailTwoFactorCodeService
     private const string HASH_CONTEXT = 'two_factor_code';
     private const string MASK = '••••••';
     private const string KEEP_CODES_FOR = '-1 day';
-    private const string LIMIT_WINDOW = '-1 hour';
+    private const int LIMIT_WINDOW_SECONDS = 3600;
 
     /**
      * @param TwoFactorCodeRepository            $codeRepository      The stored codes.
@@ -105,7 +105,7 @@ final readonly class EmailTwoFactorCodeService
         TwoFactorPurpose $purpose,
         #[SensitiveParameter] string $code,
     ): bool {
-        $normalisedCode = preg_replace('/[\s\-]+/u', '', $code) ?? '';
+        $normalisedCode = $this->normaliseCode($code);
 
         if (preg_match('/^\d+$/', $normalisedCode) !== 1) {
             return false;
@@ -130,6 +130,31 @@ final readonly class EmailTwoFactorCodeService
         }
 
         return $this->codeRepository->markUsedOnce($storedCode, $now);
+    }
+
+    /**
+     * Tells a code by mail apart from a backup code without checking either, so a backup code never costs an attempt
+     * on the code by mail.
+     *
+     * @param string $code The code as typed.
+     *
+     * @return bool Whether the input, spaces and dashes ignored, is exactly as many digits as a code by mail has.
+     */
+    public function isShapedLikeCode(#[SensitiveParameter] string $code): bool
+    {
+        $length = $this->policyService->emailCodeSettings()['length'];
+
+        return preg_match(sprintf('/^\d{%d}$/', $length), $this->normaliseCode($code)) === 1;
+    }
+
+    /**
+     * @param string $code The code as typed.
+     *
+     * @return string The code without spaces and dashes.
+     */
+    private function normaliseCode(#[SensitiveParameter] string $code): string
+    {
+        return preg_replace('/[\s\-]+/u', '', $code) ?? '';
     }
 
     /**
@@ -171,11 +196,18 @@ final readonly class EmailTwoFactorCodeService
         int $maxPerHour,
         DateTimeImmutable $now,
     ): void {
-        $codesThisHour = $this->codeRepository->countCodesOfSince($subject, $now->modify(self::LIMIT_WINDOW));
+        $windowStart = $now->modify(sprintf('-%d seconds', self::LIMIT_WINDOW_SECONDS));
+        $codesThisHour = $this->codeRepository->countCodesOfSince($subject, $windowStart);
 
-        if ($codesThisHour >= $maxPerHour) {
-            throw new TooManyTwoFactorCodesException();
+        if ($codesThisHour < $maxPerHour) {
+            return;
         }
+
+        $oldestCode = $this->codeRepository->findOldestCodeOfSince($subject, $windowStart);
+        $oldestCreatedAt = $oldestCode?->getCreatedAt()->getTimestamp() ?? $now->getTimestamp();
+        $secondsToWait = $oldestCreatedAt + self::LIMIT_WINDOW_SECONDS - $now->getTimestamp();
+
+        throw new TooManyTwoFactorCodesException(max(1, $secondsToWait));
     }
 
     /**

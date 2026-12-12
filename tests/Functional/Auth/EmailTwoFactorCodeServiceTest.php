@@ -281,9 +281,13 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
             $this->clock->sleep(61);
         }
 
-        $this->expectException(TooManyTwoFactorCodesException::class);
-
-        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        try {
+            $service->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a TooManyTwoFactorCodesException.');
+        } catch (TooManyTwoFactorCodesException $exception) {
+            // The first code, sent at 10:00:00, leaves the hour 3600 - 5 * 61 seconds from now.
+            $this->assertSame(3295, $exception->retryAfterSeconds);
+        }
     }
 
     public function testNoEmailAddressThrows(): void

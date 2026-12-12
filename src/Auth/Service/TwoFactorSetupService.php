@@ -161,16 +161,61 @@ readonly class TwoFactorSetupService
             return false;
         }
 
-        $validCode = $this->isValidMethodCode($subject, $method, $code)
-            || $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code) !== null;
-
-        if (!$validCode) {
+        if (!$this->verifySecondFactor($subject, $method, $code)) {
             return false;
         }
 
         $this->resetService->resetTwoFactorOf($subject);
 
         return true;
+    }
+
+    /**
+     * Checks the second factor of a confirmed method: a code of the method, or an unused backup code, which is then
+     * used up.
+     *
+     * Which of the two is decided by the shape of the input: exactly as many digits as a code of the method has is a
+     * code of the method, anything else a backup code. So a backup code never costs an attempt on a code by mail.
+     *
+     * @param TwoFactorSubject $subject The account.
+     * @param TwoFactorMethod  $method  The confirmed method of the account.
+     * @param string           $code    The code as typed.
+     *
+     * @return bool Whether the code proves the second factor.
+     */
+    public function verifySecondFactor(
+        TwoFactorSubject $subject,
+        TwoFactorMethod $method,
+        #[SensitiveParameter] string $code,
+    ): bool {
+        if ($this->isShapedLikeMethodCode($method, $code)) {
+            return $this->isValidMethodCode($subject, $method, $code);
+        }
+
+        $remainingBackupCodes = $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code);
+
+        if ($remainingBackupCodes === null) {
+            return false;
+        }
+
+        $method->replaceBackupCodes($remainingBackupCodes);
+        $this->methodRepository->save($method);
+
+        return true;
+    }
+
+    /**
+     * @param TwoFactorMethod $method The method.
+     * @param string          $code   The code as typed.
+     *
+     * @return bool Whether the input has the shape of a code of the method rather than of a backup code.
+     */
+    private function isShapedLikeMethodCode(TwoFactorMethod $method, #[SensitiveParameter] string $code): bool
+    {
+        return match ($method->getMethod()) {
+            TwoFactorMethodType::EMAIL => $this->emailCodeService->isShapedLikeCode($code),
+            TwoFactorMethodType::TOTP => $this->totpService->isShapedLikeCode($code),
+        };
     }
 
     /**

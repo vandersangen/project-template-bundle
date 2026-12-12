@@ -71,6 +71,30 @@ class TwoFactorCodeRepository extends ServiceEntityRepository
 
     /**
      * @param TwoFactorSubject  $subject The account.
+     * @param DateTimeImmutable $since   The start of the window.
+     *
+     * @return TwoFactorCode|null The oldest code, of any purpose, the account got from the start of the window.
+     */
+    public function findOldestCodeOfSince(TwoFactorSubject $subject, DateTimeImmutable $since): ?TwoFactorCode
+    {
+        $query = $this->createQueryBuilder('code')
+            ->andWhere($this->ownerCondition($subject))
+            ->andWhere('code.createdAt >= :since')
+            ->orderBy('code.createdAt', 'ASC')
+            ->addOrderBy('code.id', 'ASC')
+            ->setMaxResults(1);
+
+        $query->setParameter('ownerId', $subject->getId());
+        $query->setParameter('since', $since, Types::DATETIME_IMMUTABLE);
+
+        /** @var TwoFactorCode|null $code */
+        $code = $query->getQuery()->getOneOrNullResult();
+
+        return $code;
+    }
+
+    /**
+     * @param TwoFactorSubject  $subject The account.
      * @param DateTimeImmutable $before  Codes made before this moment are removed.
      */
     public function removeCodesOfOlderThan(TwoFactorSubject $subject, DateTimeImmutable $before): void

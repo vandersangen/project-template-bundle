@@ -5,35 +5,56 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use SensitiveParameter;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorLoginStepType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
-use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorUserTypeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
-use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorLoginStep;
+use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorSetupStart;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 
 class AuthService
 {
+    /**
+     * @param UserService              $userService           Finds and creates users.
+     * @param JWTTokenManagerInterface $jwtManager            Issues the tokens.
+     * @param AuthMailSenderInterface  $authMailSender        Sends the account mails.
+     * @param TwoFactorLoginService    $twoFactorLoginService The second step of a login.
+     */
     public function __construct(
         private readonly UserService $userService,
         private readonly JWTTokenManagerInterface $jwtManager,
         private readonly AuthMailSenderInterface $authMailSender,
-        private readonly TotpService $totpService,
-        private readonly TwoFactorChallengeService $challengeService,
-        private readonly TwoFactorMethodRepository $twoFactorMethodRepository,
-        private readonly TwoFactorSubjectService $subjectService,
+        private readonly TwoFactorLoginService $twoFactorLoginService,
     ) {
     }
 
     /**
-     * Authenticate with e-mail + password.
+     * Authenticates with an address and a password.
      *
-     * Returns a full {token, user} payload when 2FA is off, or a
-     * {twoFactorRequired: true, challenge} payload when the account has 2FA
-     * enabled — in which case the caller must complete {@see verifyTwoFactor}.
-     * Returns null on invalid credentials.
+     * @param string $email    The address.
+     * @param string $password The password.
+     *
+     * @return array<string, mixed>|null A {token, user} payload when the password is enough; {twoFactorRequired,
+     *                                   method, challenge} when a code is needed (see verifyTwoFactor);
+     *                                   {twoFactorSetupRequired, challenge, methods} when a method must be set up
+     *                                   first (see startTwoFactorSetup); null on invalid credentials.
+     *
+     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
+     * @throws NoTwoFactorEmailAddressException  When the method by mail is confirmed but the user has no address.
+     * @throws TooManyTwoFactorCodesException    When the user got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException     When the mail with the login code could not be sent.
      */
     public function login(string $email, #[SensitiveParameter] string $password): ?array
     {
@@ -43,68 +64,121 @@ class AuthService
             return null;
         }
 
-        if ($this->findConfirmedTotpMethodOf($user) !== null) {
-            return [
-                'twoFactorRequired' => true,
-                'challenge' => $this->challengeService->mint($user, TwoFactorPurpose::LOGIN),
-            ];
-        }
-
-        return $this->issueToken($user);
+        return $this->payloadOfStep($user, $this->twoFactorLoginService->startAfterPassword($user));
     }
 
     /**
-     * Complete a 2FA login: given the challenge from {@see login} and a TOTP
-     * code (or a one-time backup code), return a full {token, user} payload, or
-     * null if the challenge or code is invalid.
+     * Completes a login with the challenge from login() and a TOTP code, a code by mail, or a one-time backup code.
+     *
+     * @param string $challenge The login challenge.
+     * @param string $code      The code as typed.
+     *
+     * @return array{token: string, user: array<string, mixed>}|null The token payload, or null when the challenge
+     *         or the code is invalid.
      */
     public function verifyTwoFactor(string $challenge, #[SensitiveParameter] string $code): ?array
     {
-        $claim = $this->challengeService->resolve($challenge, TwoFactorPurpose::LOGIN);
-        if ($claim === null) {
+        $subject = $this->twoFactorLoginService->completeWithCode($challenge, $code);
+
+        if (!$subject instanceof User) {
             return null;
         }
 
-        $user = $this->subjectService->findSubject($claim->ownerType, $claim->ownerId);
-        if (!$user instanceof User) {
-            return null;
-        }
-
-        $method = $this->findConfirmedTotpMethodOf($user);
-        if ($method === null || $method->getTotpSecret() === null) {
-            return null;
-        }
-
-        $secret = $this->totpService->decryptSecret($method->getTotpSecret());
-        if ($this->totpService->verifyCode($secret, $code)) {
-            return $this->issueToken($user);
-        }
-
-        // Fall back to a one-time recovery code.
-        $remaining = $this->totpService->consumeBackupCode($method->getBackupCodes() ?? [], $code);
-        if ($remaining !== null) {
-            $method->replaceBackupCodes($remaining);
-            $this->twoFactorMethodRepository->save($method);
-
-            return $this->issueToken($user);
-        }
-
-        return null;
-    }
-
-    private function findConfirmedTotpMethodOf(User $user): ?TwoFactorMethod
-    {
-        $method = $this->twoFactorMethodRepository->findMethodOf($user);
-
-        if ($method === null || !$method->isConfirmed() || $method->getMethod() !== TwoFactorMethodType::TOTP) {
-            return null;
-        }
-
-        return $method;
+        return $this->issueToken($subject);
     }
 
     /**
-     * @return array{token: string, user: array}
+     * Mails a new login code for the login challenge.
+     *
+     * @param string $challenge The login challenge.
+     *
+     * @throws InvalidTwoFactorChallengeException  When the challenge is invalid.
+     * @throws NoEmailTwoFactorMethodException     When the user's confirmed method is not the method by mail.
+     * @throws NoTwoFactorEmailAddressException    When the user has no mail address.
+     * @throws TwoFactorCodeResendTooSoonException When the previous code is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the user got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
+     */
+    public function resendTwoFactorCode(string $challenge): void
+    {
+        $this->twoFactorLoginService->resendCode($challenge);
+    }
+
+    /**
+     * Starts setting up a method with the setup challenge from login().
+     *
+     * @param string              $challenge The setup challenge.
+     * @param TwoFactorMethodType $method    The method to set up.
+     *
+     * @return TwoFactorSetupStart What the user needs to confirm the setup.
+     *
+     * @throws InvalidTwoFactorChallengeException  When the challenge is invalid.
+     * @throws TwoFactorAlreadyEnabledException    When the user has a confirmed method.
+     * @throws NoTwoFactorEmailAddressException    When the method by mail is set up for a user without an address.
+     * @throws TwoFactorCodeResendTooSoonException When the previous setup code by mail is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the user got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
+     */
+    public function startTwoFactorSetup(string $challenge, TwoFactorMethodType $method): TwoFactorSetupStart
+    {
+        return $this->twoFactorLoginService->startSetupWithChallenge($challenge, $method);
+    }
+
+    /**
+     * Confirms the setup started with the setup challenge, which completes the login.
+     *
+     * @param string $challenge The setup challenge.
+     * @param string $code      A TOTP code, or the setup code from the mail.
+     *
+     * @return array{token: string, user: array<string, mixed>, backupCodes: list<string>}|null The token payload
+     *         with the plain backup codes, handed out only now; null when the challenge is not of a user.
+     *
+     * @throws InvalidTwoFactorChallengeException When the challenge is invalid.
+     * @throws TwoFactorAlreadyEnabledException   When the user has a confirmed method.
+     * @throws TwoFactorSetupNotStartedException  When no setup was started.
+     * @throws InvalidTwoFactorCodeException      When the code is wrong.
+     */
+    public function confirmTwoFactorSetup(string $challenge, #[SensitiveParameter] string $code): ?array
+    {
+        $confirmed = $this->twoFactorLoginService->confirmSetupWithChallenge($challenge, $code);
+
+        if (!$confirmed['subject'] instanceof User) {
+            return null;
+        }
+
+        return [...$this->issueToken($confirmed['subject']), 'backupCodes' => $confirmed['backupCodes']];
+    }
+
+    /**
+     * @param User               $user The user whose password was valid.
+     * @param TwoFactorLoginStep $step What the login needs now.
+     *
+     * @return array<string, mixed> The JSON payload of the step.
+     */
+    private function payloadOfStep(User $user, TwoFactorLoginStep $step): array
+    {
+        return match ($step->type) {
+            TwoFactorLoginStepType::COMPLETE => $this->issueToken($user),
+            TwoFactorLoginStepType::CODE_REQUIRED => [
+                'twoFactorRequired' => true,
+                'method' => $step->method?->value,
+                'challenge' => $step->challenge,
+            ],
+            TwoFactorLoginStepType::SETUP_REQUIRED => [
+                'twoFactorSetupRequired' => true,
+                'challenge' => $step->challenge,
+                'methods' => array_map(
+                    static fn (TwoFactorMethodType $method): string => $method->value,
+                    $step->setupMethods,
+                ),
+            ],
+        };
+    }
+
+    /**
+     * @param User $user The user that signed in.
+     *
+     * @return array{token: string, user: array<string, mixed>}
      */
     private function issueToken(User $user): array
     {

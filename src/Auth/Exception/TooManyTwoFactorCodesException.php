@@ -11,8 +11,14 @@ use RuntimeException;
  */
 final class TooManyTwoFactorCodesException extends RuntimeException
 {
-    public function __construct()
+    /**
+     * @param int $retryAfterSeconds How many seconds until the oldest code of the hour no longer counts.
+     */
+    public function __construct(public readonly int $retryAfterSeconds)
     {
-        parent::__construct('Too many two-factor codes were sent to this account in the last hour.');
+        parent::__construct(sprintf(
+            'Too many two-factor codes were sent to this account in the last hour; retry in %d seconds.',
+            $retryAfterSeconds,
+        ));
     }
 }

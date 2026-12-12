@@ -18,6 +18,7 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  */
 class TotpService
 {
+    private const int CODE_LENGTH = 6;
     private const int BACKUP_CODE_COUNT = 8;
     private const int BACKUP_CODE_BYTES = 5; // -> 10 hex chars
 
@@ -72,6 +73,18 @@ class TotpService
         }
 
         return false;
+    }
+
+    /**
+     * Tells a TOTP code apart from a backup code without checking either.
+     *
+     * @param string $code The code as typed.
+     *
+     * @return bool Whether the input, spaces and dashes ignored, is exactly as many digits as a TOTP code has.
+     */
+    public function isShapedLikeCode(#[SensitiveParameter] string $code): bool
+    {
+        return preg_match(sprintf('/^\d{%d}$/', self::CODE_LENGTH), $this->normalize($code)) === 1;
     }
 
     /**
@@ -132,6 +145,6 @@ class TotpService
 
     private function normalize(string $code): string
     {
-        return preg_replace('/\s+/', '', $code) ?? '';
+        return preg_replace('/[\s\-]+/', '', $code) ?? '';
     }
 }

@@ -79,6 +79,10 @@ class ProjectTemplateExtension extends Extension implements PrependExtensionInte
         $container->setParameter('project_template.two_factor.user_types', $config['two_factor']['user_types']);
         $container->setParameter('project_template.two_factor.methods', $config['two_factor']['methods']);
         $container->setParameter('project_template.two_factor.verify_limit', $config['two_factor']['verify_limit']);
+        $container->setParameter(
+            'project_template.two_factor.verify_limit_per_account',
+            $config['two_factor']['verify_limit_per_account'],
+        );
         // The links of the login code mail go to its renderer; the policy keeps the numbers of a code.
         $emailCode = $config['two_factor']['email_code'];
         $container->setParameter(

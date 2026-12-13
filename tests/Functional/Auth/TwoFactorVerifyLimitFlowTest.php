@@ -99,6 +99,35 @@ class TwoFactorVerifyLimitFlowTest extends WebTestCase
         self::assertArrayHasKey('token', $verified);
     }
 
+    /**
+     * Without trusted proxies a forwarded-for header is ignored, so a client cannot claim a new address per attempt.
+     */
+    public function testAForgedForwardedForHeaderGivesNoNewAttempts(): void
+    {
+        $enrolled = $this->enrollTotp();
+        $challenge = $this->login($enrolled['email'])['challenge'];
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->client->setServerParameter('HTTP_X_FORWARDED_FOR', sprintf('192.0.2.%d', $attempt));
+            $this->json(
+                'POST',
+                '/api/auth/2fa/verify',
+                body: ['challenge' => $challenge, 'code' => 'zzzzz-zzzzz'],
+                clientIp: self::ATTACKER_IP,
+            );
+        }
+
+        $this->client->setServerParameter('HTTP_X_FORWARDED_FOR', '192.0.2.99');
+        $this->json(
+            'POST',
+            '/api/auth/2fa/verify',
+            body: ['challenge' => $challenge, 'code' => $enrolled['backupCodes'][0]],
+            clientIp: self::ATTACKER_IP,
+        );
+
+        self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
+    }
+
     public function testWrongLoginCodesDoNotCountTowardsDisable(): void
     {
         $enrolled = $this->enrollTotp();

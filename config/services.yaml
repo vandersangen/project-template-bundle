@@ -109,6 +109,7 @@ services:
             $cache: '@cache.app'
             $lockFactory: '@?lock.factory'
             $verifyLimit: '%project_template.two_factor.verify_limit%'
+            $verifyLimitPerAccount: '%project_template.two_factor.verify_limit_per_account%'
 
     # Auth-mail sender: default = render + send locally. A consuming project can
     # alias this interface to its own implementation (e.g. send via a central

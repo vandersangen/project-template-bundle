@@ -55,6 +55,9 @@ project_template:
         verify_limit:                 # pogingen op een tweede factor (login: per account en IP)
             limit: 5
             interval: '5 minutes'
+        verify_limit_per_account:     # pogingen bij inloggen per account, alle adressen samen
+            limit: 30
+            interval: '1 hour'
         email_code:
             length: 6                 # 6 tot en met 9 cijfers
             valid_minutes: 10
@@ -65,8 +68,8 @@ project_template:
             super_admin_password_reset_url: 'https://mijnapp.nl/beheer/wachtwoord' # idem voor super-admins; standaard null
 ```
 
-Zonder config bestaat er één type `default` met modus `optional`, met beide methodes; de `email_code`- en
-`verify_limit`-waarden hierboven zijn de standaard.
+Zonder config bestaat er één type `default` met modus `optional`, met beide methodes; de `email_code`-,
+`verify_limit`- en `verify_limit_per_account`-waarden hierboven zijn de standaard.
 
 | Modus | Inloggen | Instellen |
 |-------|----------|-----------|
@@ -105,15 +108,24 @@ TOTP-code, een mailcode en een backup-code. Standaard 5 per 5 minuten. Daarna ge
 code, `429` met `Retry-After` en `{error: 'Too many attempts, try again later', retryAfter}`; de code wordt dan niet
 bekeken en een backup-code gaat niet op.
 
-- **Inloggen** (`/api/auth/2fa/verify`) telt per account **en IP-adres** van de client (`Request::getClientIp()`). Wie
-  het wachtwoord kent en codes raadt, gebruikt alleen de pogingen van zijn eigen adres op; de eigenaar logt vanaf een
-  ander adres gewoon in. Achter een proxy of load balancer moet het project `framework.trusted_proxies` instellen,
-  anders is elk verzoek het adres van de proxy en telt het weer per account.
+- **Inloggen** (`/api/auth/2fa/verify`) neemt een poging van twee tellers, en wordt geweigerd als één van beide op is:
+  - `verify_limit` per account **en IP-adres** van de client (`Request::getClientIp()`; een IPv6-adres telt per
+    /64-prefix). Wie het wachtwoord kent en codes raadt, gebruikt alleen de pogingen van zijn eigen adres op; de
+    eigenaar logt vanaf een ander adres gewoon in.
+  - `verify_limit_per_account` (standaard 30 per uur) per account, van alle adressen samen, zodat een aanvaller met
+    veel adressen niet onbeperkt kan raden. Een adres dat al geweigerd wordt, neemt niets meer van het account. Is
+    deze teller op, dan logt ook de eigenaar tot het eind van het venster niet in met een code (ook niet met een
+    backup-code): kies de waarde daarom ruim boven wat een mens intypt, maar ver onder wat raden oplevert.
+  - Een goede code zet beide op nul (die van dat adres en die van het account).
+  - **Stel `framework.trusted_proxies` (en `trusted_headers`) goed in.** Achter een proxy of load balancer is zonder
+    die instelling elk verzoek het adres van de proxy, en telt alles samen per account. Vertrouw omgekeerd nooit
+    `X-Forwarded-For` van iedereen (bv. `trusted_proxies: '0.0.0.0/0'` zonder dat alleen de proxy de app bereikt):
+    dan kiest een aanvaller per verzoek zelf een nieuw adres en houdt alleen `verify_limit_per_account` hem tegen.
 - **Ingelogd** (`/api/profile/2fa/disable` en `/api/profile/2fa/confirm`) telt per account, samen; de pogingen van een
   login tellen daar niet mee.
 
-De telling is niet per challenge: opnieuw inloggen geeft geen nieuwe pogingen. Een goede code zet de telling (van dat
-adres, of van het ingelogde account) op nul. Een challenge die niet klopt telt niet (die is getekend).
+De telling is niet per challenge: opnieuw inloggen geeft geen nieuwe pogingen. Ingelogd zet een goede code de telling
+van het account op nul. Een challenge die niet klopt telt niet (die is getekend).
 Bevestigen van het instellen (`setup/confirm`, `enable`) telt niet mee: de mailcode heeft daar zijn eigen
 `max_attempts`, en een TOTP-code raden bij het instellen levert niets op.
 

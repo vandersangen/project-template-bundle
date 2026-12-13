@@ -167,6 +167,27 @@ class TwoFactorConfigurationTest extends TestCase
         $this->assertSame(['limit' => 10, 'interval' => '15 minutes'], $config['verify_limit']);
     }
 
+    public function testVerifyLimitPerAccountDefaultsToThirtyAttemptsPerHour(): void
+    {
+        $config = $this->process([]);
+
+        $this->assertSame(['limit' => 30, 'interval' => '1 hour'], $config['verify_limit_per_account']);
+    }
+
+    public function testVerifyLimitPerAccountCanBeOverridden(): void
+    {
+        $config = $this->process(['verify_limit_per_account' => ['limit' => 50, 'interval' => '2 hours']]);
+
+        $this->assertSame(['limit' => 50, 'interval' => '2 hours'], $config['verify_limit_per_account']);
+    }
+
+    public function testVerifyLimitPerAccountWithAnInvalidIntervalFails(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['verify_limit_per_account' => ['interval' => 'soon']]);
+    }
+
     public function testVerifyLimitOfZeroFails(): void
     {
         $this->expectException(InvalidConfigurationException::class);

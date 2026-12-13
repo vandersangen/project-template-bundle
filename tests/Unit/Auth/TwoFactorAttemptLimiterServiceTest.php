@@ -47,13 +47,92 @@ class TwoFactorAttemptLimiterServiceTest extends TestCase
         };
     }
 
-    private function service(int $limit = 3): TwoFactorAttemptLimiterService
+    private function service(int $limit = 3, int $limitPerAccount = 100): TwoFactorAttemptLimiterService
     {
         return new TwoFactorAttemptLimiterService(
             new ArrayAdapter(),
             new LockFactory(new InMemoryStore()),
             ['limit' => $limit, 'interval' => '5 minutes'],
+            ['limit' => $limitPerAccount, 'interval' => '1 hour'],
         );
+    }
+
+    public function testLoginAttemptsFromManyAddressesTogetherMeetTheLimitPerAccount(): void
+    {
+        $service = $this->service(5, 3);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 5);
+        $service->claimAttemptOf($subject, '203.0.113.1');
+        $service->claimAttemptOf($subject, '203.0.113.2');
+        $service->claimAttemptOf($subject, '203.0.113.3');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '203.0.113.4');
+    }
+
+    public function testAnAddressThatIsRefusedUsesNoAttemptOfTheAccount(): void
+    {
+        $service = $this->service(1, 2);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 6);
+        $service->claimAttemptOf($subject, '203.0.113.1');
+
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            try {
+                $service->claimAttemptOf($subject, '203.0.113.1');
+            } catch (TooManyTwoFactorAttemptsException) {
+                continue;
+            }
+        }
+
+        $service->claimAttemptOf($subject, '198.51.100.4');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '198.51.100.5');
+    }
+
+    public function testIpv6AddressesOfOneSlash64ShareACount(): void
+    {
+        $service = $this->service(1);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 7);
+        $service->claimAttemptOf($subject, '2001:db8:1:2::1');
+
+        $service->claimAttemptOf($subject, '2001:db8:1:3::1');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '2001:db8:1:2:ffff:ffff:ffff:9');
+    }
+
+    public function testAResetOfALoginAlsoForgetsTheAttemptsOfTheAccount(): void
+    {
+        $service = $this->service(5, 2);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 8);
+        $service->claimAttemptOf($subject, '203.0.113.1');
+        $service->claimAttemptOf($subject, '203.0.113.2');
+
+        $service->resetAttemptsOf($subject, '203.0.113.2');
+
+        $service->claimAttemptOf($subject, '203.0.113.3');
+        $service->claimAttemptOf($subject, '203.0.113.4');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '203.0.113.5');
+    }
+
+    public function testASignedInAccountDoesNotUseTheLimitPerAccountOfALogin(): void
+    {
+        $service = $this->service(3, 1);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 9);
+        $service->claimAttemptOf($subject);
+        $service->claimAttemptOf($subject);
+
+        $service->claimAttemptOf($subject, '203.0.113.1');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '203.0.113.2');
     }
 
     public function testEveryAttemptIsCountedUnderALockOfTheLimiter(): void
@@ -66,6 +145,7 @@ class TwoFactorAttemptLimiterServiceTest extends TestCase
             new ArrayAdapter(),
             $lockFactory,
             ['limit' => 3, 'interval' => '5 minutes'],
+            ['limit' => 30, 'interval' => '1 hour'],
         );
 
         $service->claimAttemptOf($this->subject(TwoFactorOwnerType::USER, 1));
@@ -77,6 +157,7 @@ class TwoFactorAttemptLimiterServiceTest extends TestCase
             new ArrayAdapter(),
             null,
             ['limit' => 3, 'interval' => '5 minutes'],
+            ['limit' => 30, 'interval' => '1 hour'],
         );
         $limiterFactory = (new ReflectionProperty(TwoFactorAttemptLimiterService::class, 'limiterFactory'))
             ->getValue($service);

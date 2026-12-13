@@ -87,6 +87,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             new ArrayAdapter(),
             new LockFactory(new InMemoryStore()),
             ['limit' => 5, 'interval' => '5 minutes'],
+            ['limit' => 30, 'interval' => '1 hour'],
         );
 
         $credentialEncryptor = new CredentialEncryptor('two-factor-setup-test-secret');

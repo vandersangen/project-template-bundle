@@ -8,7 +8,7 @@ code per mail.
 | `two_factor_method_types` | `TwoFactorMethodType` | De soorten methode: `cid` `totp` en `email`, met een `name`. |
 | `two_factor_user_settings` | `TwoFactorUserSetting` | De instelling van een account (bevestigd of nog in opzet): welke methode (FK naar `two_factor_method_types`), bij TOTP het versleutelde secret en de tijdstap van de laatst geaccepteerde TOTP-code (`last_totp_step`). |
 | `two_factor_backup_codes` | `TwoFactorBackupCode` | De backup-codes van een instelling, één rij per code (`code_hash`, `used_at`). Weg met de instelling (`ON DELETE CASCADE`). |
-| `two_factor_codes` | `TwoFactorCode` | De verstuurde mailcodes, als gehashte waarden. |
+| `two_factor_codes` | `TwoFactorCode` | De verstuurde mailcodes, als gehashte waarden; een code voor een actie met een keyed hash van die actie (`context_hash`). |
 | `two_factor_used_confirmations` | `TwoFactorUsedConfirmation` | De nonces van geaccepteerde bewijzen van een bevestigde actie, tot ze verlopen (zie Een actie bevestigen). |
 
 De soorten komen uit de master data van de module Auth (`src/Auth/.config/master_data/default.php`,
@@ -270,7 +270,8 @@ gebruiker die eerst bevestigen (`TwoFactorConfirmationService`, doel `TwoFactorP
    (met de wachttijd en het uurlimiet van `email_code`); bij TOTP wordt niets verstuurd. Antwoord `{method}` (`totp`
    of `email`), zodat de frontend weet welke code hij vraagt.
 2. `POST /api/profile/2fa/confirm` `{action, code}`: een TOTP-code die nog niet gebruikt is (dus niet de code waarmee
-   net is ingelogd), de gemailde code of een ongebruikte backup-code (die dan op is). Telt mee voor `verify_limit` (429). Antwoord `{confirmationToken}`.
+   net is ingelogd), de gemailde code of een ongebruikte backup-code (die dan op is). Telt mee voor `verify_limit`
+   (429). Antwoord `{confirmationToken}`.
 3. De eigen route van het project krijgt het token mee en roept vlak voor de actie
    `TwoFactorConfirmationService::assertConfirmed($subject, $action, $token)` aan; die gooit
    `TwoFactorActionNotConfirmedException` (geef bijvoorbeeld 403) als het bewijs niet klopt.
@@ -278,6 +279,11 @@ gebruiker die eerst bevestigen (`TwoFactorConfirmationService`, doel `TwoFactorP
 `action` is de naam die het project kiest: een kleine letter, daarna hoogstens 63 van a-z, 0-9, `.`, `-` en `_`
 (anders 400 `A valid action is required`). Zonder bevestigde methode geven beide routes 409. Een mailcode voor een
 actie werkt niet om in te loggen, en een inlogcode niet voor een actie.
+
+Een gemailde code geldt alleen voor de actie uit `confirm/start`: bij de code staat een keyed hash van die actie
+(`two_factor_codes.context_hash`, `CredentialEncryptor::keyedHash()` met context `two_factor_code_context`). Met een
+andere `action` geeft `confirm` dezelfde 400 `Invalid code` als bij een verkeerde code, en het telt als poging (op de
+code en voor `verify_limit`). De mail noemt de actie niet: de naam is een interne naam van het project.
 
 Het bewijs is versleuteld met `CredentialEncryptor` (dus niet te vervalsen) en bevat het soort account, het id, de
 actie, een vervaltijd van 5 minuten en een nonce. `assertConfirmed()` accepteert het één keer, alleen voor dat account
@@ -312,7 +318,8 @@ Het commando `bundle:two-factor:reset` bestaat niet meer. Vanuit code: `TwoFacto
   gebruikersnaam van elk. Er is dan nog niets gewijzigd. Zet elk om met
   `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>` en migreer opnieuw.
 - Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings` (met `last_totp_step`, zie Een
-  TOTP-code werkt één keer), `two_factor_backup_codes`, `two_factor_codes` en `two_factor_used_confirmations`.
+  TOTP-code werkt één keer), `two_factor_backup_codes`, `two_factor_codes` (met `context_hash`) en
+  `two_factor_used_confirmations`.
 - Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-instelling mee naar
   `two_factor_user_settings` (zelfde versleutelde secret).
 - Hun backup-codes gaan **niet** mee: dat waren bcrypt-hashes, die niet naar een keyed hash om te zetten zijn. Ze

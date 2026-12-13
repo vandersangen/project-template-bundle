@@ -26,7 +26,8 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  * Confirms an action of a signed-in account with its second factor, such as deleting the account or changing its
  * address: the project asks for a proof before it does the action.
  *
- * The method start() mails a code for the method by mail (an authenticator app has nothing to send). confirm()
+ * The method start() mails a code for the method by mail (an authenticator app has nothing to send), bound to the
+ * action: confirm() accepts it for that action only, and refuses it for another as a wrong code. confirm()
  * checks a code of the method or a backup code, counted by verify_limit, and hands out a proof: an encrypted (so
  * tamper-proof) token with the owner, the action, an expiry five minutes ahead and a nonce. assertConfirmed() accepts
  * that proof once for that account and action: the nonce is stored in two_factor_used_confirmations, whose unique
@@ -79,7 +80,7 @@ final readonly class TwoFactorConfirmationService
         $method = $setting->getMethod();
 
         if ($method === TwoFactorMethodType::EMAIL) {
-            $this->emailCodeService->sendCode($subject, TwoFactorPurpose::CONFIRM_ACTION);
+            $this->emailCodeService->sendCode($subject, TwoFactorPurpose::CONFIRM_ACTION, $action);
         }
 
         return $method;
@@ -90,7 +91,8 @@ final readonly class TwoFactorConfirmationService
      *
      * @param TwoFactorSubject $subject The signed-in account.
      * @param string           $action  The name of the action.
-     * @param string           $code    A TOTP code, the code mailed by start(), or an unused backup code (used up).
+     * @param string           $code    A TOTP code, the code mailed by start() for this action, or an unused backup
+     *                                  code (used up).
      *
      * @return string The proof, valid for five minutes, for this account and this action only.
      *
@@ -105,7 +107,15 @@ final readonly class TwoFactorConfirmationService
 
         $setting = $this->setupService->findConfirmedSettingOf($subject) ?? throw new TwoFactorNotEnabledException();
 
-        if (!$this->setupService->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::CONFIRM_ACTION)) {
+        $isConfirmed = $this->setupService->verifySecondFactor(
+            $subject,
+            $setting,
+            $code,
+            TwoFactorPurpose::CONFIRM_ACTION,
+            mailCodeContext: $action,
+        );
+
+        if (!$isConfirmed) {
             throw new InvalidTwoFactorCodeException();
         }
 

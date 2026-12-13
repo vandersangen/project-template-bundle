@@ -27,11 +27,13 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  * Sends a two-factor code by mail and checks a code that was typed in.
  *
  * A code is stored only as a keyed hash, and the stored copy of the mail shows a mask in its place. Only the newest
- * code of a purpose counts, so a new code makes the previous one useless.
+ * code of a purpose counts, so a new code makes the previous one useless. A code can be bound to a context, such as
+ * the action it confirms: it is then stored with a keyed hash of that context and only valid for it.
  */
 final readonly class EmailTwoFactorCodeService
 {
     private const string HASH_CONTEXT = 'two_factor_code';
+    private const string CONTEXT_HASH_CONTEXT = 'two_factor_code_context';
     private const string MASK = '••••••';
     private const string KEEP_CODES_FOR = '-1 day';
     private const int LIMIT_WINDOW_SECONDS = 3600;
@@ -63,6 +65,8 @@ final readonly class EmailTwoFactorCodeService
      *
      * @param TwoFactorSubject $subject The account the code is for.
      * @param TwoFactorPurpose $purpose What the code is for.
+     * @param string|null      $context What the code is bound to, such as the action it confirms; verifyCode() then
+     *                                  accepts it only with the same context. Null: bound to its purpose only.
      *
      * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
      * @throws TwoFactorCodeResendTooSoonException When the previous code of the purpose is younger than allowed.
@@ -72,9 +76,9 @@ final readonly class EmailTwoFactorCodeService
      * @throws Throwable                           When the transaction fails; it is then rolled back and the entity
      *                                             manager closed.
      */
-    public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
+    public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose, ?string $context = null): void
     {
-        $this->sendNewCode($subject, $purpose, true);
+        $this->sendNewCode($subject, $purpose, true, $context);
     }
 
     /**
@@ -93,7 +97,7 @@ final readonly class EmailTwoFactorCodeService
      */
     public function sendCodeAtOnce(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
     {
-        $this->sendNewCode($subject, $purpose, false);
+        $this->sendNewCode($subject, $purpose, false, null);
     }
 
     /**
@@ -103,9 +107,13 @@ final readonly class EmailTwoFactorCodeService
      * right code counts as an attempt too, but is then used up, so its count no longer matters. Of parallel requests
      * with the right code, only the one that marks it used succeeds. Input that is not digits claims no attempt.
      *
+     * A code bound to a context (sendCode()) is right only with the same context, and a code bound to none only
+     * without; a code with another context claims an attempt like a wrong code.
+     *
      * @param TwoFactorSubject $subject The account that types the code.
      * @param TwoFactorPurpose $purpose What the code is for.
      * @param string           $code    The code as typed.
+     * @param string|null      $context What the code must be bound to, such as the action it confirms, or null.
      *
      * @return bool Whether the code is right and could still be used.
      */
@@ -113,6 +121,7 @@ final readonly class EmailTwoFactorCodeService
         TwoFactorSubject $subject,
         TwoFactorPurpose $purpose,
         #[SensitiveParameter] string $code,
+        ?string $context = null,
     ): bool {
         $normalisedCode = $this->normaliseCode($code);
 
@@ -138,6 +147,10 @@ final readonly class EmailTwoFactorCodeService
             return false;
         }
 
+        if (!$this->isBoundTo($storedCode, $context)) {
+            return false;
+        }
+
         return $this->codeRepository->markUsedOnce($storedCode, $now);
     }
 
@@ -154,6 +167,33 @@ final readonly class EmailTwoFactorCodeService
         $length = $this->policyService->emailCodeSettings()['length'];
 
         return preg_match(sprintf('/^\d{%d}$/', $length), $this->normaliseCode($code)) === 1;
+    }
+
+    /**
+     * @param TwoFactorCode $storedCode The stored code.
+     * @param string|null   $context    The context the caller asks for, or null.
+     *
+     * @return bool Whether the code is bound to exactly that context, or to none when null is asked for.
+     */
+    private function isBoundTo(TwoFactorCode $storedCode, ?string $context): bool
+    {
+        $storedContextHash = $storedCode->getContextHash();
+
+        if ($context === null || $storedContextHash === null) {
+            return $context === null && $storedContextHash === null;
+        }
+
+        return hash_equals($storedContextHash, $this->contextHashOf($context));
+    }
+
+    /**
+     * @param string $context What a code is bound to.
+     *
+     * @return string The keyed hash of the context, as stored with the code.
+     */
+    private function contextHashOf(string $context): string
+    {
+        return $this->credentialEncryptor->keyedHash($context, self::CONTEXT_HASH_CONTEXT);
     }
 
     /**
@@ -235,6 +275,7 @@ final readonly class EmailTwoFactorCodeService
      * @param TwoFactorSubject $subject                  The account the code is for.
      * @param TwoFactorPurpose $purpose                  What the code is for.
      * @param bool             $waitAfterAUsablePrevious Whether resend_after_seconds applies.
+     * @param string|null      $context                  What the code is bound to, or null.
      *
      * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
      * @throws TwoFactorCodeResendTooSoonException When the wait applies and the previous code is younger than allowed.
@@ -247,6 +288,7 @@ final readonly class EmailTwoFactorCodeService
         TwoFactorSubject $subject,
         TwoFactorPurpose $purpose,
         bool $waitAfterAUsablePrevious,
+        ?string $context,
     ): void {
         $email = $subject->getTwoFactorEmail();
 
@@ -258,7 +300,7 @@ final readonly class EmailTwoFactorCodeService
         $this->entityManager->beginTransaction();
 
         try {
-            $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings, $waitAfterAUsablePrevious);
+            $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings, $waitAfterAUsablePrevious, $context);
             $this->entityManager->commit();
         } catch (TwoFactorCodeResendTooSoonException | TooManyTwoFactorCodesException $refusal) {
             // A limit refuses before anything is stored, so nothing in memory needs undoing: the entity manager stays
@@ -284,6 +326,7 @@ final readonly class EmailTwoFactorCodeService
      * @param array<string, int> $settings                 The code settings of
      *                                                     TwoFactorPolicyService::emailCodeSettings().
      * @param bool               $waitAfterAUsablePrevious Whether resend_after_seconds applies.
+     * @param string|null        $context                  What the code is bound to, or null.
      *
      * @return string The new code, to be mailed.
      *
@@ -296,6 +339,7 @@ final readonly class EmailTwoFactorCodeService
         TwoFactorPurpose $purpose,
         array $settings,
         bool $waitAfterAUsablePrevious,
+        ?string $context,
     ): string {
         $this->codeRepository->lockOwnerOf($subject);
         $now = $this->clock->now();
@@ -317,7 +361,8 @@ final readonly class EmailTwoFactorCodeService
         $code = $this->generateCode($settings['length']);
         $expiresAt = $now->modify(sprintf('+%d minutes', $settings['valid_minutes']));
         $codeHash = $this->credentialEncryptor->keyedHash($code, self::HASH_CONTEXT);
-        $this->codeRepository->save(new TwoFactorCode($subject, $purpose, $codeHash, $now, $expiresAt));
+        $contextHash = $context === null ? null : $this->contextHashOf($context);
+        $this->codeRepository->save(new TwoFactorCode($subject, $purpose, $codeHash, $now, $expiresAt, $contextHash));
 
         return $code;
     }

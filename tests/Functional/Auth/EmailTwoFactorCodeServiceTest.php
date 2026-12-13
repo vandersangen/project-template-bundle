@@ -517,6 +517,29 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->assertSame(2, $this->codeRepository->countCodesOfSince($user, $now->modify('-1 year')));
     }
 
+    public function testACodeBoundToAContextIsValidForThatContextOnly(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->sendCode($user, TwoFactorPurpose::CONFIRM_ACTION, 'delete-account');
+        $code = $this->codeFromLastMail();
+
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::CONFIRM_ACTION, $code));
+        $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::CONFIRM_ACTION, $code, 'change-email'));
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::CONFIRM_ACTION, $code, 'delete-account'));
+    }
+
+    public function testACodeWithoutAContextIsNotValidForOne(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $service->sendCode($user, TwoFactorPurpose::CONFIRM_ACTION);
+
+        $this->assertFalse(
+            $service->verifyCode($user, TwoFactorPurpose::CONFIRM_ACTION, $this->codeFromLastMail(), 'delete-account'),
+        );
+    }
+
     public function testAFailureWhileStoringACodeRollsBackAndClosesTheEntityManager(): void
     {
         $user = $this->createUser();

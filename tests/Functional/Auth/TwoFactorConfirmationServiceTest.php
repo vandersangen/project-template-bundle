@@ -87,6 +87,28 @@ class TwoFactorConfirmationServiceTest extends KernelTestCase
         $this->addToAssertionCount(1);
     }
 
+    public function testAMailedCodeConfirmsOnlyTheActionItWasStartedFor(): void
+    {
+        $user = $this->createUserWithEmailMethod()['user'];
+        $this->service->start($user, self::ACTION);
+        $code = $this->codeFromLastMail();
+
+        try {
+            $this->service->confirm($user, 'change_email', $code);
+            $this->fail('A code started for another action must be refused.');
+        } catch (InvalidTwoFactorCodeException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->assertSame(1, (int) $this->connection->fetchOne(
+            'SELECT attempts FROM two_factor_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+            [$user->getId()],
+        ));
+
+        $token = $this->service->confirm($user, self::ACTION, $code);
+        $this->service->assertConfirmed($user, self::ACTION, $token);
+    }
+
     public function testALoginCodeDoesNotConfirmAnAction(): void
     {
         $user = $this->createUserWithEmailMethod()['user'];

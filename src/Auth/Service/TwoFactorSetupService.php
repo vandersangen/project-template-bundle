@@ -236,6 +236,8 @@ readonly class TwoFactorSetupService
      * @param TwoFactorPurpose     $mailCodePurpose For the method by mail: the purpose the mailed code must have (login
      *                                              for a login and for disable, confirm_action for an action).
      * @param string|null          $clientIp        At a login, the IP of the client; null for a signed-in account.
+     * @param string|null          $mailCodeContext For the method by mail: what the mailed code must be bound to (the
+     *                                              action it confirms), or null.
      *
      * @return bool Whether the code proves the second factor.
      *
@@ -247,11 +249,12 @@ readonly class TwoFactorSetupService
         #[SensitiveParameter] string $code,
         TwoFactorPurpose $mailCodePurpose,
         ?string $clientIp = null,
+        ?string $mailCodeContext = null,
     ): bool {
         $this->attemptLimiterService->claimAttemptOf($subject, $clientIp);
 
         $isValid = $this->isShapedLikeMethodCode($setting, $code)
-            ? $this->isValidMethodCode($subject, $setting, $code, $mailCodePurpose)
+            ? $this->isValidMethodCode($subject, $setting, $code, $mailCodePurpose, $mailCodeContext)
             : $this->backupCodeService->useBackupCode($setting, $code);
 
         if ($isValid) {
@@ -334,17 +337,20 @@ readonly class TwoFactorSetupService
      * @param TwoFactorUserSetting $setting         The confirmed setting.
      * @param string               $code            The code as typed.
      * @param TwoFactorPurpose     $mailCodePurpose The purpose a code by mail must have.
+     * @param string|null          $mailCodeContext What a code by mail must be bound to, or null.
      *
-     * @return bool Whether the code is a valid TOTP code, or a valid code by mail of that purpose, of the setting.
+     * @return bool Whether the code is a valid TOTP code, or a valid code by mail of that purpose and context, of the
+     *              setting.
      */
     private function isValidMethodCode(
         TwoFactorSubject $subject,
         TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
         TwoFactorPurpose $mailCodePurpose,
+        ?string $mailCodeContext,
     ): bool {
         if ($setting->getMethod() === TwoFactorMethodType::EMAIL) {
-            return $this->emailCodeService->verifyCode($subject, $mailCodePurpose, $code);
+            return $this->emailCodeService->verifyCode($subject, $mailCodePurpose, $code, $mailCodeContext);
         }
 
         return $this->isUnusedTotpCode($setting, $code);

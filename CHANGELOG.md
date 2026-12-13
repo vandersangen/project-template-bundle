@@ -20,7 +20,7 @@ niet mee.
   (`{ownerType: user|super_admin, identifier}`: een super-admin zet de 2FA van een ander account uit, niet die van
   zichzelf), `POST /api/profile/2fa/confirm/start` en `/api/profile/2fa/confirm` met `TwoFactorConfirmationService`
   (een actie bevestigen met de tweede factor: een eenmalig bewijs van 5 minuten, te controleren met
-  `assertConfirmed()`), en `bundle:super-admin:change-email <huidig> <nieuw>`. De inlogcodemail zegt "Was jij dit
+  `assertConfirmed()`; een gemailde code geldt alleen voor de actie uit `confirm/start`), en `bundle:super-admin:change-email <huidig> <nieuw>`. De inlogcodemail zegt "Was jij dit
   niet? Verander dan je wachtwoord: …", met een link als `two_factor.email_code.password_reset_url` (en voor
   super-admins `super_admin_password_reset_url`) is ingesteld. De 2FA-gegevens staan in `two_factor_method_types` (uit
   master data, `cid` `totp`/`email`), `two_factor_user_settings`, `two_factor_backup_codes`, `two_factor_codes` en

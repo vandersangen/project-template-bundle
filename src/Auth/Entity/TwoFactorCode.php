@@ -46,6 +46,9 @@ class TwoFactorCode
     #[ORM\Column(name: 'code_hash', length: 64)]
     private string $codeHash;
 
+    #[ORM\Column(name: 'context_hash', length: 64, nullable: true)]
+    private ?string $contextHash;
+
     #[ORM\Column(name: 'expires_at', type: Types::DATETIME_IMMUTABLE)]
     private DateTimeImmutable $expiresAt;
 
@@ -59,11 +62,13 @@ class TwoFactorCode
     private DateTimeImmutable $createdAt;
 
     /**
-     * @param TwoFactorSubject  $owner     The account the code is for.
-     * @param TwoFactorPurpose  $purpose   What the code is for.
-     * @param string            $codeHash  The keyed hash of the code.
-     * @param DateTimeImmutable $createdAt When the code was made.
-     * @param DateTimeImmutable $expiresAt When the code stops being valid.
+     * @param TwoFactorSubject  $owner       The account the code is for.
+     * @param TwoFactorPurpose  $purpose     What the code is for.
+     * @param string            $codeHash    The keyed hash of the code.
+     * @param DateTimeImmutable $createdAt   When the code was made.
+     * @param DateTimeImmutable $expiresAt   When the code stops being valid.
+     * @param string|null       $contextHash The keyed hash of what the code is bound to (the action it confirms), or
+     *                                       null when it is bound to nothing but its purpose.
      *
      * @throws InvalidArgumentException When the owner is neither a User nor a SuperAdminUser.
      */
@@ -73,6 +78,7 @@ class TwoFactorCode
         string $codeHash,
         DateTimeImmutable $createdAt,
         DateTimeImmutable $expiresAt,
+        ?string $contextHash = null,
     ) {
         if ($owner instanceof User) {
             $this->user = $owner;
@@ -86,6 +92,7 @@ class TwoFactorCode
         $this->codeHash = $codeHash;
         $this->createdAt = $createdAt;
         $this->expiresAt = $expiresAt;
+        $this->contextHash = $contextHash;
     }
 
     public function getId(): ?int
@@ -111,6 +118,11 @@ class TwoFactorCode
     public function getCodeHash(): string
     {
         return $this->codeHash;
+    }
+
+    public function getContextHash(): ?string
+    {
+        return $this->contextHash;
     }
 
     public function getExpiresAt(): DateTimeImmutable

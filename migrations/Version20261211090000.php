@@ -16,7 +16,8 @@ use Doctrine\Migrations\AbstractMigration;
  * - two_factor_user_settings holds the one setting of a user or a super admin, confirmed or still being set up, with
  *   the time step of the last TOTP code accepted (last_totp_step), so a code is not accepted twice.
  * - two_factor_backup_codes holds the backup codes of a setting, one row per code, as keyed hashes.
- * - two_factor_codes holds the codes sent by mail, as keyed hashes.
+ * - two_factor_codes holds the codes sent by mail, as keyed hashes; a code to confirm an action also the keyed hash
+ *   of that action (context_hash).
  * - two_factor_used_confirmations holds the nonces of accepted proofs of a confirmed action, until they expire.
  *
  * Every user with TOTP switched on is copied into two_factor_user_settings as a confirmed TOTP setting with the same
@@ -93,6 +94,7 @@ final class Version20261211090000 extends AbstractMigration
             super_admin_user_id INT DEFAULT NULL,
             purpose VARCHAR(20) NOT NULL,
             code_hash VARCHAR(64) NOT NULL,
+            context_hash VARCHAR(64) DEFAULT NULL,
             expires_at DATETIME NOT NULL,
             attempts INT NOT NULL,
             used_at DATETIME DEFAULT NULL,

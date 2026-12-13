@@ -13,6 +13,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeE
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
@@ -57,7 +58,9 @@ readonly class TwoFactorLoginService
      *
      * @return TwoFactorLoginStep Complete, a code of the confirmed method, or a setup first.
      *
-     * @throws UnknownTwoFactorUserTypeException When the account's user type is not configured.
+     * @throws UnknownTwoFactorUserTypeException   When the account's user type is not configured.
+     * @throws NoTwoFactorMethodAvailableException When the user type requires a setup but none of its methods can be
+     *                                             set up for the account (only the method by mail, and no address).
      */
     public function startAfterPassword(TwoFactorSubject $subject): TwoFactorLoginStep
     {
@@ -82,9 +85,15 @@ readonly class TwoFactorLoginService
         }
 
         if ($mode === TwoFactorMode::REQUIRED) {
+            $setupMethods = $this->setupMethodsFor($subject);
+
+            if ($setupMethods === []) {
+                throw new NoTwoFactorMethodAvailableException();
+            }
+
             return TwoFactorLoginStep::setupRequired(
                 $this->challengeService->mint($subject, TwoFactorPurpose::SETUP),
-                $this->setupMethodsFor($subject),
+                $setupMethods,
             );
         }
 

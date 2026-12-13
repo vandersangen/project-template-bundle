@@ -98,8 +98,11 @@ geeft een fout bij het bouwen van de container. Vragen: `TwoFactorPolicyService:
 - **Een methode die al bevestigd was en daarna uit de config gaat, blijft werken bij inloggen** (en bij `disable`); hij
   kan alleen niet opnieuw ingesteld worden. Wie hem kwijt wil, zet 2FA uit of laat hem resetten; daarna kiest het
   account een toegestane methode.
-- Let op bij `required`: een type met alleen `email` en een account zonder mailadres krijgt `methods: []` en kan niet
-  inloggen.
+- Let op bij `required`: een type met alleen `email` en een account zonder mailadres heeft geen methode om in te
+  stellen. Login en register geven dan `409 {error: 'No two-factor method is available for this account'}`
+  (`NoTwoFactorMethodAvailableException` uit `TwoFactorLoginService::startAfterPassword()`; een eigen login vangt die
+  af), en register maakt de gebruiker niet aan. Het account kan pas inloggen als het een adres heeft of het type een
+  andere methode toestaat.
 
 ## Pogingen: `verify_limit`
 
@@ -200,7 +203,7 @@ Foutantwoorden:
 | 401 | Ongeldige of verlopen challenge (ook van de verkeerde soort of van een super-admin op deze routes); verkeerde code bij `/api/auth/2fa/verify` en `/api/auth/2fa/setup/confirm`; geen geldig token op `/api/profile/2fa/*`. |
 | 403 | Instellen bij modus `off`, of van een methode die het project of het gebruikerstype niet toestaat; een super-admin die zijn eigen 2FA wil resetten. |
 | 404 | `/api/super-admin/two-factor/reset` voor een onbekend account. |
-| 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode; `confirm/start` of `confirm` zonder bevestigde methode (`Two-factor authentication is not enabled`). |
+| 409 | Login of register bij modus `required` zonder methode die ingesteld kan worden (`No two-factor method is available for this account`); al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode; `confirm/start` of `confirm` zonder bevestigde methode (`Two-factor authentication is not enabled`). |
 | 422 | Mailmethode voor een account zonder mailadres. |
 | 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt; te veel pogingen op `/api/auth/2fa/verify`, `/api/profile/2fa/disable` of `/api/profile/2fa/confirm` (`verify_limit`). Altijd met `Retry-After` en `retryAfter`. |
 | 503 | De mail met de code kon niet worden verstuurd (niet bij `/api/auth/login`, zie hieronder). |

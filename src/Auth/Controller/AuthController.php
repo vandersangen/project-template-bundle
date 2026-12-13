@@ -9,6 +9,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeE
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
@@ -45,7 +46,11 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'Email and password are required'], 400);
         }
 
-        $result = $this->authService->login($email, $password);
+        try {
+            $result = $this->authService->login($email, $password);
+        } catch (NoTwoFactorMethodAvailableException) {
+            return $this->noMethodAvailableResponse();
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Invalid credentials'], 401);
@@ -197,7 +202,11 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'All fields are required'], 400);
         }
 
-        $result = $this->authService->register($email, $password, $firstName, $lastName);
+        try {
+            $result = $this->authService->register($email, $password, $firstName, $lastName);
+        } catch (NoTwoFactorMethodAvailableException) {
+            return $this->noMethodAvailableResponse();
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Email already exists'], 409);

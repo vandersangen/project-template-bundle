@@ -15,6 +15,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsEx
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
@@ -58,7 +59,8 @@ class AuthService
      *                                   {twoFactorSetupRequired, challenge, methods} when a method must be set up
      *                                   first (see startTwoFactorSetup); null on invalid credentials.
      *
-     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
+     * @throws UnknownTwoFactorUserTypeException   When the user's type is not configured.
+     * @throws NoTwoFactorMethodAvailableException When the user's type requires a setup but no method can be set up.
      */
     public function login(string $email, #[SensitiveParameter] string $password): ?array
     {
@@ -243,8 +245,11 @@ class AuthService
      * @return array<string, mixed>|null A {token, user} payload, or {twoFactorSetupRequired, challenge, methods};
      *                                   null when the address exists already.
      *
-     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured; the user is then not created.
-     * @throws Throwable                         When the transaction fails; it is then rolled back.
+     * @throws UnknownTwoFactorUserTypeException   When the user's type is not configured; the user is then not
+     *                                             created.
+     * @throws NoTwoFactorMethodAvailableException When the user's type requires a setup but no method can be set up;
+     *                                             the user is then not created.
+     * @throws Throwable                           When the transaction fails; it is then rolled back.
      */
     public function register(
         string $email,
@@ -312,7 +317,8 @@ class AuthService
      *
      * @return array{user: User, step: TwoFactorLoginStep} The new user and what its login needs.
      *
-     * @throws UnknownTwoFactorUserTypeException When the user's type is not configured.
+     * @throws UnknownTwoFactorUserTypeException   When the user's type is not configured.
+     * @throws NoTwoFactorMethodAvailableException When the user's type requires a setup but no method can be set up.
      */
     private function createUserWithLoginStep(
         string $email,

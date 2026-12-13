@@ -53,7 +53,7 @@ class MailService
         ?array $bcc = null,
         ?array $attachments = null,
     ): Mail {
-        $mail = $this->buildMail($title, $body, $receiver, $sender, $cc, $bcc, $attachments);
+        $mail = $this->newPendingMail($title, $body, $receiver, $sender, $cc, $bcc, $attachments);
         $this->mailRepository->save($mail, true);
         return $mail;
     }
@@ -113,8 +113,8 @@ class MailService
      */
     public function sendNow(string $title, string $body, array $receiver, string $storedBody): Mail
     {
-        $mail = $this->buildMail($title, $storedBody, $receiver);
-        $email = $this->mailEmailFactory->createEmail($mail, $body);
+        $mail = $this->newPendingMail($title, $storedBody, $receiver);
+        $email = $this->mailEmailFactory->emailForStoredMail($mail, $body);
         $this->mailRepository->save($mail, true);
 
         try {
@@ -181,7 +181,7 @@ class MailService
      *
      * @return Mail A pending mail, not stored yet.
      */
-    private function buildMail(
+    private function newPendingMail(
         string $title,
         string $body,
         array $receiver,

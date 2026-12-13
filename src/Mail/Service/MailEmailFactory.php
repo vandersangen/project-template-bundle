@@ -7,12 +7,21 @@ namespace VanDerSangen\ProjectTemplateBundle\Mail\Service;
 use Symfony\Component\Mime\Email;
 use VanDerSangen\ProjectTemplateBundle\Mail\Entity\Mail;
 
+/**
+ * Turns a row of the mails table (Mail) into what the mailer sends (Email). The queue sends only what is stored, and
+ * sendNow() sends another body than it stores (a two-factor code, stored masked), so both build the Email here.
+ */
 class MailEmailFactory
 {
     /**
      * Builds the Symfony email for a stored mail, with the given HTML body (which may differ from the stored one).
+     *
+     * @param Mail   $mail     The stored mail: sender, addresses, subject and attachments.
+     * @param string $htmlBody The HTML to send.
+     *
+     * @return Email What the mailer sends.
      */
-    public function createEmail(Mail $mail, string $htmlBody): Email
+    public function emailForStoredMail(Mail $mail, string $htmlBody): Email
     {
         $email = new Email()
             ->from($mail->getSender())

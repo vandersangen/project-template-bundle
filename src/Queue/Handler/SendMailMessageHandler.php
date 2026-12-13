@@ -34,7 +34,7 @@ class SendMailMessageHandler implements AsyncMessageHandlerInterface
             return;
         }
 
-        $email = $this->mailEmailFactory->createEmail($mail, $mail->getBody());
+        $email = $this->mailEmailFactory->emailForStoredMail($mail, $mail->getBody());
 
         $this->mailer->send($email);
 

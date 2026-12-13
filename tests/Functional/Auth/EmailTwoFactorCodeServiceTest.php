@@ -10,6 +10,7 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
+use RuntimeException;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Mailer\Exception\TransportException;
@@ -514,6 +515,42 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->service()->sendCode($user, TwoFactorPurpose::LOGIN);
 
         $this->assertSame(2, $this->codeRepository->countCodesOfSince($user, $now->modify('-1 year')));
+    }
+
+    public function testAFailureWhileStoringACodeRollsBackAndClosesTheEntityManager(): void
+    {
+        $user = $this->createUser();
+        $codeRepository = $this->createMock(TwoFactorCodeRepository::class);
+        $codeRepository->method('save')->willThrowException(new RuntimeException('Disk full.'));
+
+        try {
+            $this->service($codeRepository)->sendCode($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected the failure to come through.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Disk full.', $exception->getMessage());
+        }
+
+        $this->assertFalse($this->connection->isTransactionActive());
+        $this->assertFalse($this->entityManager->isOpen());
+    }
+
+    public function testARefusalOfALimitRollsBackAndLeavesTheEntityManagerOpen(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        for ($code = 1; $code <= 5; $code++) {
+            $service->sendCodeAtOnce($user, TwoFactorPurpose::LOGIN);
+        }
+
+        try {
+            $service->sendCodeAtOnce($user, TwoFactorPurpose::LOGIN);
+            $this->fail('Expected a TooManyTwoFactorCodesException.');
+        } catch (TooManyTwoFactorCodesException) {
+            $this->assertFalse($this->connection->isTransactionActive());
+        }
+
+        $this->assertTrue($this->entityManager->isOpen());
     }
 
     private function service(?TwoFactorCodeRepository $codeRepository = null): EmailTwoFactorCodeService

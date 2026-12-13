@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
 use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorLoginStep;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
@@ -102,6 +104,33 @@ class AuthServiceTwoFactorTest extends TestCase
             ['twoFactorSetupRequired' => true, 'challenge' => 'setup-challenge', 'methods' => ['totp']],
             $result,
         );
+    }
+
+    public function testARegisterThatFailsRollsBackAndClosesTheEntityManager(): void
+    {
+        $this->loginService->method('startAfterPassword')
+            ->willThrowException(new NoTwoFactorMethodAvailableException());
+        $userService = $this->createMock(UserService::class);
+        $userService->method('findByEmail')->willReturn(null);
+        $userService->method('createUser')->willReturn($this->user);
+        $connection = $this->createMock(Connection::class);
+        $connection->method('isTransactionActive')->willReturn(true);
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getConnection')->willReturn($connection);
+        $entityManager->expects($this->never())->method('commit');
+        $entityManager->expects($this->once())->method('rollback');
+        $entityManager->expects($this->once())->method('close');
+        $authService = new AuthService(
+            $userService,
+            $this->jwtManagerNeverCalled(),
+            $this->createMock(AuthMailSenderInterface::class),
+            $this->loginService,
+            $entityManager,
+        );
+
+        $this->expectException(NoTwoFactorMethodAvailableException::class);
+
+        $authService->register('user@qonnecthub.nl', self::PASSWORD, 'Two', 'Factor');
     }
 
     public function testSetupRequiredStepGivesTheChallengeAndTheMethodsAndNoToken(): void

@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use LogicException;
 use OTPHP\TOTP;
+use RuntimeException;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Lock\LockFactory;
@@ -111,6 +112,34 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         }
 
         parent::tearDown();
+    }
+
+    public function testAFailureWhileConfirmingRollsBackAndClosesTheEntityManager(): void
+    {
+        $user = $this->createUser();
+        $backupCodeRepository = $this->createMock(TwoFactorBackupCodeRepository::class);
+        $backupCodeRepository->method('saveAll')->willThrowException(new RuntimeException('Disk full.'));
+        $this->backupCodeService = new TwoFactorBackupCodeService(
+            $backupCodeRepository,
+            new CredentialEncryptor('two-factor-setup-test-secret'),
+            $this->clock,
+        );
+        $service = $this->service();
+        $start = $service->startSetup($user, TwoFactorMethodType::TOTP);
+
+        try {
+            $service->confirmSetup($user, $this->totpCodeOf((string) $start->secret));
+            $this->fail('Expected the failure to come through.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Disk full.', $exception->getMessage());
+        }
+
+        $this->assertFalse($this->connection->isTransactionActive());
+        $this->assertFalse($this->entityManager->isOpen());
+        $this->assertSame(0, (int) $this->connection->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_user_settings WHERE user_id = ? AND confirmed_at IS NOT NULL',
+            [$user->getId()],
+        ));
     }
 
     public function testTotpSetupConfirmedWithACurrentCodeGivesEightBackupCodes(): void

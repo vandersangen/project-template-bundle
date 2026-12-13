@@ -249,7 +249,8 @@ class AuthService
      *                                             created.
      * @throws NoTwoFactorMethodAvailableException When the user's type requires a setup but no method can be set up;
      *                                             the user is then not created.
-     * @throws Throwable                           When the transaction fails; it is then rolled back.
+     * @throws Throwable                           When the transaction fails; it is then rolled back and the entity
+     *                                             manager closed.
      */
     public function register(
         string $email,
@@ -269,7 +270,7 @@ class AuthService
             $created = $this->createUserWithLoginStep($email, $password, $firstName, $lastName);
             $this->entityManager->commit();
         } catch (Throwable $exception) {
-            $this->rollBackWhenActive();
+            $this->rollBackAndClose();
 
             throw $exception;
         }
@@ -332,12 +333,16 @@ class AuthService
     }
 
     /**
-     * Rolls back the transaction of register() when it is still open.
+     * Rolls back the transaction of register() when it is still open, and closes the entity manager: what the
+     * work changed in memory (a persisted or changed entity) is not rolled back with it, and must not be written by a
+     * later flush.
      */
-    private function rollBackWhenActive(): void
+    private function rollBackAndClose(): void
     {
         if ($this->entityManager->getConnection()->isTransactionActive()) {
             $this->entityManager->rollback();
         }
+
+        $this->entityManager->close();
     }
 }

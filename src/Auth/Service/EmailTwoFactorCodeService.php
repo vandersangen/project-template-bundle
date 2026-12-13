@@ -69,7 +69,8 @@ final readonly class EmailTwoFactorCodeService
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail or the address is not valid;
      *                                             the code then stays stored and counts towards the limits.
-     * @throws Throwable                           When the transaction fails; it is then rolled back.
+     * @throws Throwable                           When the transaction fails; it is then rolled back and the entity
+     *                                             manager closed.
      */
     public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
     {
@@ -87,7 +88,8 @@ final readonly class EmailTwoFactorCodeService
      * @throws TooManyTwoFactorCodesException   When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException    When the mailer could not send the mail or the address is not valid;
      *                                          the code then stays stored and counts towards the limits.
-     * @throws Throwable                        When the transaction fails; it is then rolled back.
+     * @throws Throwable                        When the transaction fails; it is then rolled back and the entity
+     *                                          manager closed.
      */
     public function sendCodeAtOnce(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
     {
@@ -238,7 +240,8 @@ final readonly class EmailTwoFactorCodeService
      * @throws TwoFactorCodeResendTooSoonException When the wait applies and the previous code is younger than allowed.
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail or the address is not valid.
-     * @throws Throwable                           When the transaction fails; it is then rolled back.
+     * @throws Throwable                           When the transaction fails; it is then rolled back and the entity
+     *                                             manager closed.
      */
     private function sendNewCode(
         TwoFactorSubject $subject,
@@ -257,8 +260,15 @@ final readonly class EmailTwoFactorCodeService
         try {
             $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings, $waitAfterAUsablePrevious);
             $this->entityManager->commit();
+        } catch (TwoFactorCodeResendTooSoonException | TooManyTwoFactorCodesException $refusal) {
+            // A limit refuses before anything is stored, so nothing in memory needs undoing: the entity manager stays
+            // open for the caller, such as a login that goes on without a code.
+            $this->rollBackWhenActive();
+
+            throw $refusal;
         } catch (Throwable $exception) {
             $this->rollBackWhenActive();
+            $this->entityManager->close();
 
             throw $exception;
         }
@@ -313,7 +323,8 @@ final readonly class EmailTwoFactorCodeService
     }
 
     /**
-     * Rolls back the transaction of sendNewCode() when it is still open.
+     * Rolls back the transaction of sendNewCode() when it is still open. After a failure other than a refusal of a
+     * limit, sendNewCode() closes the entity manager too: the code it persisted is not rolled back in memory.
      */
     private function rollBackWhenActive(): void
     {

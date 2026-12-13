@@ -141,7 +141,8 @@ readonly class TwoFactorSetupService
      * @throws TwoFactorAlreadyEnabledException  When the account has a confirmed method.
      * @throws TwoFactorSetupNotStartedException When no setup was started.
      * @throws InvalidTwoFactorCodeException     When the code is wrong.
-     * @throws Throwable                         When storing fails; the transaction is then rolled back.
+     * @throws Throwable                         When storing fails; the transaction is then rolled back and the entity
+     *                                           manager closed.
      */
     public function confirmSetup(TwoFactorSubject $subject, #[SensitiveParameter] string $code): array
     {
@@ -165,7 +166,7 @@ readonly class TwoFactorSetupService
             $backupCodes = $this->confirmWithNewBackupCodes($setting);
             $this->entityManager->commit();
         } catch (Throwable $exception) {
-            $this->rollBackWhenActive();
+            $this->rollBackAndClose();
 
             throw $exception;
         }
@@ -276,13 +277,17 @@ readonly class TwoFactorSetupService
     }
 
     /**
-     * Rolls back the transaction of confirmSetup() when it is still open.
+     * Rolls back the transaction of confirmSetup() when it is still open, and closes the entity manager: what the
+     * work changed in memory (a persisted or changed entity) is not rolled back with it, and must not be written by a
+     * later flush.
      */
-    private function rollBackWhenActive(): void
+    private function rollBackAndClose(): void
     {
         if ($this->entityManager->getConnection()->isTransactionActive()) {
             $this->entityManager->rollback();
         }
+
+        $this->entityManager->close();
     }
 
     /**

@@ -131,6 +131,9 @@ niet mee.
   - Modus `required` zonder methode die ingesteld kan worden (alleen `email` en geen adres): login en register geven
     `409 {error: 'No two-factor method is available for this account'}` (`NoTwoFactorMethodAvailableException`) in
     plaats van een setup-stap met een lege lijst; register maakt de gebruiker dan niet aan.
+  - Mislukt een transactie van de 2FA (register, het bevestigen van een instelling, het opslaan van een mailcode), dan
+    wordt hij teruggedraaid en de `EntityManager` gesloten, zodat een latere flush niets half schrijft. Een weigering
+    van een limiet voor mailcodes (te snel, uurlimiet) laat hem open: daar is nog niets opgeslagen.
   - Een gebruikerstype dat de resolver geeft maar dat niet in de config staat blijft een 500
     (`UnknownTwoFactorUserTypeException`, een configfout), maar `register` maakt de gebruiker dan niet aan.
   - 2FA voor super-admins kan alleen via de services: de form-login `/super-admin/login` van de bundle dwingt de modus

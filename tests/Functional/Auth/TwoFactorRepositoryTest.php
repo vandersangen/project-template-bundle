@@ -9,11 +9,12 @@ use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorCode;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
-use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorUserSettingRepository;
 use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 
@@ -21,7 +22,8 @@ class TwoFactorRepositoryTest extends KernelTestCase
 {
     private EntityManagerInterface $entityManager;
     private Connection $connection;
-    private TwoFactorMethodRepository $methodRepository;
+    private TwoFactorUserSettingRepository $settingRepository;
+    private TwoFactorMethodTypeRepository $methodTypeRepository;
     private TwoFactorCodeRepository $codeRepository;
 
     /**
@@ -41,7 +43,8 @@ class TwoFactorRepositoryTest extends KernelTestCase
 
         $this->entityManager = $container->get(EntityManagerInterface::class);
         $this->connection = $this->entityManager->getConnection();
-        $this->methodRepository = $container->get(TwoFactorMethodRepository::class);
+        $this->settingRepository = $container->get(TwoFactorUserSettingRepository::class);
+        $this->methodTypeRepository = $container->get(TwoFactorMethodTypeRepository::class);
         $this->codeRepository = $container->get(TwoFactorCodeRepository::class);
     }
 
@@ -58,34 +61,43 @@ class TwoFactorRepositoryTest extends KernelTestCase
         parent::tearDown();
     }
 
-    public function testMethodOfUserIsFoundAndCascadesOnUserDelete(): void
+    public function testBothMethodTypesExistWithTheirCid(): void
+    {
+        $rows = $this->connection->fetchAllAssociative('SELECT cid FROM two_factor_method_types ORDER BY cid');
+
+        $this->assertSame([['cid' => 'email'], ['cid' => 'totp']], $rows);
+        $this->assertSame('totp', $this->methodTypeRepository->getTypeByCid(TwoFactorMethodType::TOTP)->getCid());
+        $this->assertSame('email', $this->methodTypeRepository->getTypeByCid(TwoFactorMethodType::EMAIL)->getCid());
+    }
+
+    public function testSettingOfUserIsFoundAndCascadesOnUserDelete(): void
     {
         $user = $this->createUser();
-        $method = new TwoFactorMethod($user, TwoFactorMethodType::TOTP);
-        $method->setTotpSecret('encrypted-secret');
-        $method->confirm(['hash-1', 'hash-2']);
-        $this->methodRepository->save($method);
+        $setting = $this->newSetting($user, TwoFactorMethodType::TOTP);
+        $setting->setTotpSecret('encrypted-secret');
+        $setting->confirm();
+        $this->settingRepository->save($setting);
         $this->entityManager->clear();
 
-        $found = $this->methodRepository->findMethodOf($user);
+        $found = $this->settingRepository->findSettingOf($user);
 
         $this->assertNotNull($found);
         $this->assertSame(TwoFactorMethodType::TOTP, $found->getMethod());
+        $this->assertSame('totp', $found->getMethodType()->getCid());
         $this->assertTrue($found->isConfirmed());
         $this->assertSame('encrypted-secret', $found->getTotpSecret());
-        $this->assertSame(['hash-1', 'hash-2'], $found->getBackupCodes());
 
         $this->connection->executeStatement('DELETE FROM users WHERE id = ?', [$user->getId()]);
 
         $remaining = $this->connection->fetchOne(
-            'SELECT COUNT(1) FROM two_factor_methods WHERE user_id = ?',
+            'SELECT COUNT(1) FROM two_factor_user_settings WHERE user_id = ?',
             [$user->getId()],
         );
 
         $this->assertSame(0, (int) $remaining);
     }
 
-    public function testMethodOfSuperAdminIsSeparateFromUserWithSameId(): void
+    public function testSettingOfSuperAdminIsSeparateFromUserWithSameId(): void
     {
         $sharedId = 1 + (int) $this->connection->fetchOne(
             'SELECT GREATEST(
@@ -106,7 +118,7 @@ class TwoFactorRepositoryTest extends KernelTestCase
 
         $this->connection->insert('super_admin_users', [
             'id' => $sharedId,
-            'username' => sprintf('same-id-%s', uniqid()),
+            'email' => sprintf('same-id-%s@example.com', uniqid()),
             'password' => 'hash',
             'created_at' => '2026-12-12 10:00:00',
         ]);
@@ -117,12 +129,12 @@ class TwoFactorRepositoryTest extends KernelTestCase
         $this->assertNotNull($user);
         $this->assertNotNull($superAdminUser);
 
-        $this->methodRepository->save(new TwoFactorMethod($user, TwoFactorMethodType::TOTP));
-        $this->methodRepository->save(new TwoFactorMethod($superAdminUser, TwoFactorMethodType::EMAIL));
+        $this->settingRepository->save($this->newSetting($user, TwoFactorMethodType::TOTP));
+        $this->settingRepository->save($this->newSetting($superAdminUser, TwoFactorMethodType::EMAIL));
         $this->entityManager->clear();
 
-        $methodOfUser = $this->methodRepository->findMethodOf($user);
-        $methodOfSuperAdminUser = $this->methodRepository->findMethodOf($superAdminUser);
+        $methodOfUser = $this->settingRepository->findSettingOf($user);
+        $methodOfSuperAdminUser = $this->settingRepository->findSettingOf($superAdminUser);
 
         $this->assertNotNull($methodOfUser);
         $this->assertNotNull($methodOfSuperAdminUser);
@@ -191,15 +203,24 @@ class TwoFactorRepositoryTest extends KernelTestCase
         $this->assertSame(1, $this->codeRepository->countCodesOfSince($other, $now->modify('-1 year')));
     }
 
-    public function testRemoveMethodDeletesIt(): void
+    public function testRemoveSettingDeletesIt(): void
     {
         $user = $this->createUser();
-        $method = new TwoFactorMethod($user, TwoFactorMethodType::EMAIL);
-        $this->methodRepository->save($method);
+        $setting = $this->newSetting($user, TwoFactorMethodType::EMAIL);
+        $this->settingRepository->save($setting);
 
-        $this->methodRepository->remove($method);
+        $this->settingRepository->remove($setting);
 
-        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertNull($this->settingRepository->findSettingOf($user));
+    }
+
+    /**
+     * @param User|SuperAdminUser $owner  The account.
+     * @param TwoFactorMethodType $method The method.
+     */
+    private function newSetting(User|SuperAdminUser $owner, TwoFactorMethodType $method): TwoFactorUserSetting
+    {
+        return new TwoFactorUserSetting($owner, $this->methodTypeRepository->getTypeByCid($method));
     }
 
     private function createUser(): User

@@ -53,9 +53,9 @@ class TwoFactorController extends AbstractController
             return $this->authenticationRequiredResponse();
         }
 
-        $method = $this->setupService->findConfirmedMethodOf($user);
+        $setting = $this->setupService->findConfirmedSettingOf($user);
 
-        return $this->json(['enabled' => $method !== null, 'method' => $method?->getMethod()->value]);
+        return $this->json(['enabled' => $setting !== null, 'method' => $setting?->getMethod()->value]);
     }
 
     #[Route('/api/profile/2fa/setup', name: 'profile_2fa_setup', methods: ['POST'])]
@@ -154,7 +154,7 @@ class TwoFactorController extends AbstractController
             return $this->authenticationRequiredResponse();
         }
 
-        if ($this->setupService->findConfirmedMethodOf($user) === null) {
+        if ($this->setupService->findConfirmedSettingOf($user) === null) {
             return $this->json(['enabled' => false]);
         }
 

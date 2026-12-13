@@ -87,6 +87,6 @@ class JwtRefreshListener
             return true;
         }
 
-        return $mode === TwoFactorMode::REQUIRED && $this->setupService->findConfirmedMethodOf($subject) === null;
+        return $mode === TwoFactorMode::REQUIRED && $this->setupService->findConfirmedSettingOf($subject) === null;
     }
 }

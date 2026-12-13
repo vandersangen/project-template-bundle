@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
-use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorUserSettingRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 
 /**
@@ -15,26 +15,26 @@ use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 readonly class TwoFactorResetService
 {
     /**
-     * @param TwoFactorMethodRepository $methodRepository The methods.
-     * @param TwoFactorCodeRepository   $codeRepository   The codes sent by mail.
+     * @param TwoFactorUserSettingRepository $settingRepository The settings.
+     * @param TwoFactorCodeRepository        $codeRepository    The codes sent by mail.
      */
     public function __construct(
-        private TwoFactorMethodRepository $methodRepository,
+        private TwoFactorUserSettingRepository $settingRepository,
         private TwoFactorCodeRepository $codeRepository,
     ) {
     }
 
     /**
-     * Removes the method of the account, confirmed or not, and every code sent to it.
+     * Removes the setting of the account, confirmed or not, with its backup codes, and every code sent to it.
      *
      * @param TwoFactorSubject $subject The account.
      */
     public function resetTwoFactorOf(TwoFactorSubject $subject): void
     {
-        $method = $this->methodRepository->findMethodOf($subject);
+        $setting = $this->settingRepository->findSettingOf($subject);
 
-        if ($method !== null) {
-            $this->methodRepository->remove($method);
+        if ($setting !== null) {
+            $this->settingRepository->remove($setting);
         }
 
         $this->codeRepository->removeAllCodesOf($subject);

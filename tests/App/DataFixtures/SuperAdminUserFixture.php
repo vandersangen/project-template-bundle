@@ -11,7 +11,7 @@ use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
 class SuperAdminUserFixture extends Fixture
 {
-    public const TEST_USERNAME = 'superadmin';
+    public const TEST_EMAIL = 'superadmin@example.com';
     public const TEST_PASSWORD = 'test';
 
     public function __construct(
@@ -22,7 +22,7 @@ class SuperAdminUserFixture extends Fixture
     public function load(ObjectManager $manager): void
     {
         $user = new SuperAdminUser();
-        $user->setUsername(self::TEST_USERNAME);
+        $user->setEmail(self::TEST_EMAIL);
         $user->setPassword($this->passwordHasher->hashPassword($user, self::TEST_PASSWORD));
         $manager->persist($user);
         $manager->flush();

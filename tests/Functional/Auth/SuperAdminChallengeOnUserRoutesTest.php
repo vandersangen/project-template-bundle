@@ -10,8 +10,9 @@ use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Mime\Email;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
@@ -51,10 +52,12 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
     public function testVerifyRefusesASuperAdminChallengeWithoutSpendingTheCode(): void
     {
         $superAdminUser = $this->createSuperAdminUser();
-        $method = new TwoFactorMethod($superAdminUser, TwoFactorMethodType::EMAIL);
-        $method->confirm([]);
+        $methodType = static::getContainer()->get(TwoFactorMethodTypeRepository::class)
+            ->getTypeByCid(TwoFactorMethodType::EMAIL);
+        $setting = new TwoFactorUserSetting($superAdminUser, $methodType);
+        $setting->confirm();
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
-        $entityManager->persist($method);
+        $entityManager->persist($setting);
         $entityManager->flush();
         $loginService = static::getContainer()->get(TwoFactorLoginService::class);
         $challenge = $loginService->startAfterPassword($superAdminUser)->challenge;
@@ -82,7 +85,7 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
 
         self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
         self::assertNull(
-            static::getContainer()->get(TwoFactorSetupService::class)->findConfirmedMethodOf($superAdminUser),
+            static::getContainer()->get(TwoFactorSetupService::class)->findConfirmedSettingOf($superAdminUser),
         );
     }
 
@@ -91,7 +94,6 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
 
         $superAdminUser = new SuperAdminUser();
-        $superAdminUser->setUsername(sprintf('user-routes-%s', uniqid()));
         $superAdminUser->setEmail(sprintf('user-routes-%s@example.nl', uniqid()));
         $superAdminUser->setPassword('hash');
         $entityManager->persist($superAdminUser);

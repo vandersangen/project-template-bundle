@@ -8,8 +8,9 @@ use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
@@ -104,9 +105,11 @@ class TwoFactorModeOffFlowTest extends WebTestCase
         $entityManager->persist($user);
 
         if ($withConfirmedMethod) {
-            $method = new TwoFactorMethod($user, TwoFactorMethodType::EMAIL);
-            $method->confirm([]);
-            $entityManager->persist($method);
+            $methodType = static::getContainer()->get(TwoFactorMethodTypeRepository::class)
+                ->getTypeByCid(TwoFactorMethodType::EMAIL);
+            $setting = new TwoFactorUserSetting($user, $methodType);
+            $setting->confirm();
+            $entityManager->persist($setting);
         }
 
         $entityManager->flush();

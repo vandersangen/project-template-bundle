@@ -27,10 +27,10 @@ class SuperAdminUserEntityTest extends TestCase
         $this->assertInstanceOf(DateTimeImmutable::class, $this->user->getCreatedAt());
     }
 
-    public function testSetAndGetUsername(): void
+    public function testSetAndGetEmail(): void
     {
-        $this->user->setUsername('admin');
-        $this->assertSame('admin', $this->user->getUsername());
+        $this->user->setEmail('admin@example.nl');
+        $this->assertSame('admin@example.nl', $this->user->getEmail());
     }
 
     public function testSetAndGetPassword(): void
@@ -46,10 +46,12 @@ class SuperAdminUserEntityTest extends TestCase
         $this->assertSame($at, $this->user->getCreatedAt());
     }
 
-    public function testGetUserIdentifierReturnsUsername(): void
+    public function testTheEmailIsTheLoginIdentifierAndTheTwoFactorAddress(): void
     {
-        $this->user->setUsername('superadmin');
-        $this->assertSame('superadmin', $this->user->getUserIdentifier());
+        $this->user->setEmail('superadmin@example.nl');
+        $this->assertSame('superadmin@example.nl', $this->user->getUserIdentifier());
+        $this->assertSame('superadmin@example.nl', $this->user->getTwoFactorEmail());
+        $this->assertSame('superadmin@example.nl', $this->user->getTwoFactorAccountName());
     }
 
     public function testRolesAlwaysContainRoleSuperAdmin(): void
@@ -66,7 +68,7 @@ class SuperAdminUserEntityTest extends TestCase
 
     public function testSetterReturnsSelf(): void
     {
-        $this->assertSame($this->user, $this->user->setUsername('x'));
+        $this->assertSame($this->user, $this->user->setEmail('x@example.nl'));
         $this->assertSame($this->user, $this->user->setPassword('y'));
         $this->assertSame($this->user, $this->user->setCreatedAt(new DateTimeImmutable()));
     }

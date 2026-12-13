@@ -66,15 +66,15 @@ readonly class TwoFactorLoginService
             return TwoFactorLoginStep::complete();
         }
 
-        $method = $this->setupService->findConfirmedMethodOf($subject);
+        $setting = $this->setupService->findConfirmedSettingOf($subject);
 
-        if ($method !== null) {
-            $codeSent = $method->getMethod() === TwoFactorMethodType::EMAIL
+        if ($setting !== null) {
+            $codeSent = $setting->getMethod() === TwoFactorMethodType::EMAIL
                 ? $this->sendLoginCodeWhenAllowed($subject)
                 : null;
 
             return TwoFactorLoginStep::codeRequired(
-                $method->getMethod(),
+                $setting->getMethod(),
                 $this->challengeService->mint($subject, TwoFactorPurpose::LOGIN),
                 $codeSent,
             );
@@ -91,7 +91,7 @@ readonly class TwoFactorLoginService
     }
 
     /**
-     * Completes a login with a TOTP code, a code by mail or a backup code; a used backup code is removed.
+     * Completes a login with a TOTP code, a code by mail or a backup code; a backup code is used up.
      *
      * @param string                  $challenge The login challenge.
      * @param string                  $code      The code as typed.
@@ -112,9 +112,9 @@ readonly class TwoFactorLoginService
             return null;
         }
 
-        $method = $this->setupService->findConfirmedMethodOf($subject);
+        $setting = $this->setupService->findConfirmedSettingOf($subject);
 
-        if ($method === null || !$this->setupService->verifySecondFactor($subject, $method, $code)) {
+        if ($setting === null || !$this->setupService->verifySecondFactor($subject, $setting, $code)) {
             return null;
         }
 
@@ -157,9 +157,9 @@ readonly class TwoFactorLoginService
      */
     public function sendLoginCodeByMail(TwoFactorSubject $subject): void
     {
-        $method = $this->setupService->findConfirmedMethodOf($subject);
+        $setting = $this->setupService->findConfirmedSettingOf($subject);
 
-        if ($method === null || $method->getMethod() !== TwoFactorMethodType::EMAIL) {
+        if ($setting === null || $setting->getMethod() !== TwoFactorMethodType::EMAIL) {
             throw new NoEmailTwoFactorMethodException();
         }
 

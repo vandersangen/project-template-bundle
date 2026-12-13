@@ -20,7 +20,7 @@ use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
  */
 #[AsCommand(
     name: 'bundle:two-factor:reset',
-    description: 'Zet tweestapsverificatie uit voor een gebruiker (e-mailadres) of super-admin (gebruikersnaam)',
+    description: 'Zet tweestapsverificatie uit voor een gebruiker (e-mailadres) of super-admin (e-mailadres)',
 )]
 class ResetTwoFactorCommand extends Command
 {
@@ -29,7 +29,7 @@ class ResetTwoFactorCommand extends Command
 
     /**
      * @param UserService              $userService              Finds users by mail address.
-     * @param SuperAdminUserRepository $superAdminUserRepository Finds super admins by username.
+     * @param SuperAdminUserRepository $superAdminUserRepository Finds super admins by email address.
      * @param TwoFactorResetService    $resetService             Removes the method and the codes.
      */
     public function __construct(
@@ -44,7 +44,7 @@ class ResetTwoFactorCommand extends Command
     {
         $this
             ->addArgument('owner', InputArgument::REQUIRED, 'user of super-admin')
-            ->addArgument('identifier', InputArgument::REQUIRED, 'E-mailadres (user) of gebruikersnaam (super-admin)');
+            ->addArgument('identifier', InputArgument::REQUIRED, 'E-mailadres van de gebruiker of super-admin');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -79,12 +79,12 @@ class ResetTwoFactorCommand extends Command
 
     /**
      * @param string $owner      Either user or super-admin.
-     * @param string $identifier The mail address or the username.
+     * @param string $identifier The email address of the user or the super admin.
      */
     private function findSubject(string $owner, string $identifier): ?TwoFactorSubject
     {
         return $owner === self::OWNER_USER
             ? $this->userService->findByEmail($identifier)
-            : $this->superAdminUserRepository->findByUsername($identifier);
+            : $this->superAdminUserRepository->findByEmail($identifier);
     }
 }

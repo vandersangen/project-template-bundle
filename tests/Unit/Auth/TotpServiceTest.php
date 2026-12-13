@@ -75,51 +75,6 @@ class TotpServiceTest extends TestCase
         $this->assertTrue($service->verifyCode($secret, ' ' . substr($code, 0, 3) . ' ' . substr($code, 3) . ' '));
     }
 
-    public function testGenerateBackupCodesReturnsFormattedPlainAndHashes(): void
-    {
-        $codes = $this->service()->generateBackupCodes();
-
-        $this->assertCount(8, $codes['plain']);
-        $this->assertCount(8, $codes['hashed']);
-
-        foreach ($codes['plain'] as $plain) {
-            $this->assertMatchesRegularExpression('/^[0-9a-f]{5}-[0-9a-f]{5}$/', $plain);
-        }
-        foreach ($codes['hashed'] as $index => $hash) {
-            $this->assertNotSame($codes['plain'][$index], $hash);
-            $this->assertStringStartsWith('$', $hash);
-        }
-    }
-
-    public function testConsumeBackupCodeRemovesMatchedHash(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $remaining = $service->consumeBackupCode($codes['hashed'], $codes['plain'][2]);
-
-        $this->assertIsArray($remaining);
-        $this->assertCount(7, $remaining);
-    }
-
-    public function testConsumeBackupCodeAcceptsCodeWithoutDash(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $noDash = str_replace('-', '', $codes['plain'][0]);
-
-        $this->assertNotNull($service->consumeBackupCode($codes['hashed'], $noDash));
-    }
-
-    public function testConsumeBackupCodeReturnsNullForUnknownCode(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $this->assertNull($service->consumeBackupCode($codes['hashed'], 'zzzzz-zzzzz'));
-    }
-
     public function testSecretEncryptDecryptRoundtrip(): void
     {
         $service = $this->service();

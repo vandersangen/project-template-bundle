@@ -21,8 +21,11 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorCodeRepository;
-use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorBackupCodeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorUserSettingRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\EmailTwoFactorCodeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorBackupCodeService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorResetService;
@@ -41,7 +44,8 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 {
     private EntityManagerInterface $entityManager;
     private Connection $connection;
-    private TwoFactorMethodRepository $methodRepository;
+    private TwoFactorUserSettingRepository $settingRepository;
+    private TwoFactorBackupCodeService $backupCodeService;
     private TwoFactorCodeRepository $codeRepository;
     private MockClock $clock;
     private TotpService $totpService;
@@ -69,12 +73,17 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 
         $this->entityManager = $container->get(EntityManagerInterface::class);
         $this->connection = $this->entityManager->getConnection();
-        $this->methodRepository = $container->get(TwoFactorMethodRepository::class);
+        $this->settingRepository = $container->get(TwoFactorUserSettingRepository::class);
         $this->codeRepository = $container->get(TwoFactorCodeRepository::class);
         $this->clock = new MockClock('2026-12-12 10:00:00');
 
         $credentialEncryptor = new CredentialEncryptor('two-factor-setup-test-secret');
         $this->totpService = new TotpService($credentialEncryptor);
+        $this->backupCodeService = new TwoFactorBackupCodeService(
+            $container->get(TwoFactorBackupCodeRepository::class),
+            $credentialEncryptor,
+            $this->clock,
+        );
         $this->emailCodeService = $this->emailCodeService($credentialEncryptor, $container->get(MailRepository::class));
     }
 
@@ -102,15 +111,18 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNotNull($start->secret);
         $this->assertStringStartsWith('otpauth://totp/', (string) $start->otpauthUri);
         $this->assertStringContainsString('Test%20Issuer', (string) $start->otpauthUri);
-        $this->assertNull($service->findConfirmedMethodOf($user));
+        $this->assertNull($service->findConfirmedSettingOf($user));
 
         $backupCodes = $service->confirmSetup($user, TOTP::createFromSecret($start->secret)->now());
 
         $this->assertCount(8, $backupCodes);
-        $method = $service->findConfirmedMethodOf($user);
-        $this->assertNotNull($method);
-        $this->assertSame(TwoFactorMethodType::TOTP, $method->getMethod());
-        $this->assertCount(8, $method->getBackupCodes() ?? []);
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+        $this->assertSame(TwoFactorMethodType::TOTP, $setting->getMethod());
+        $this->assertSame(8, (int) $this->connection->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_backup_codes WHERE two_factor_user_setting_id = ? AND used_at IS NULL',
+            [$setting->getId()],
+        ));
     }
 
     public function testEmailSetupConfirmedWithTheMailedCode(): void
@@ -129,18 +141,18 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $backupCodes = $service->confirmSetup($user, $this->codeFromLastMail());
 
         $this->assertCount(8, $backupCodes);
-        $this->assertSame(TwoFactorMethodType::EMAIL, $service->findConfirmedMethodOf($user)?->getMethod());
+        $this->assertSame(TwoFactorMethodType::EMAIL, $service->findConfirmedSettingOf($user)?->getMethod());
     }
 
     public function testEmailSetupWithoutAnAddressThrowsAndStoresNothing(): void
     {
-        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+        $superAdminUser = $this->newSuperAdminUserWithoutEmail();
 
         try {
             $this->service()->startSetup($superAdminUser, TwoFactorMethodType::EMAIL);
             $this->fail('Expected a NoTwoFactorEmailAddressException.');
         } catch (NoTwoFactorEmailAddressException) {
-            $this->assertNull($this->methodRepository->findMethodOf($superAdminUser));
+            $this->assertNull($this->settingRepository->findSettingOf($superAdminUser));
         }
     }
 
@@ -154,7 +166,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             $service->confirmSetup($user, 'abcdef');
             $this->fail('Expected an InvalidTwoFactorCodeException.');
         } catch (InvalidTwoFactorCodeException) {
-            $this->assertNull($service->findConfirmedMethodOf($user));
+            $this->assertNull($service->findConfirmedSettingOf($user));
         }
     }
 
@@ -185,7 +197,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
                 $this->service('off')->startSetup($user, $method);
                 $this->fail('Expected a TwoFactorNotAvailableException.');
             } catch (TwoFactorNotAvailableException) {
-                $this->assertNull($this->methodRepository->findMethodOf($user));
+                $this->assertNull($this->settingRepository->findSettingOf($user));
                 $this->assertCount(0, $this->sentEmails);
             }
         }
@@ -199,9 +211,9 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 
         $service->startSetup($user, TwoFactorMethodType::EMAIL);
 
-        $this->assertSame(TwoFactorMethodType::EMAIL, $this->methodRepository->findMethodOf($user)?->getMethod());
+        $this->assertSame(TwoFactorMethodType::EMAIL, $this->settingRepository->findSettingOf($user)?->getMethod());
         $this->assertSame(1, (int) $this->connection->fetchOne(
-            'SELECT COUNT(1) FROM two_factor_methods WHERE user_id = ?',
+            'SELECT COUNT(1) FROM two_factor_user_settings WHERE user_id = ?',
             [$user->getId()],
         ));
     }
@@ -213,30 +225,31 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
 
         $this->assertFalse($service->disable($user, 'zzzzz-zzzzz'));
-        $this->assertNotNull($service->findConfirmedMethodOf($user));
+        $this->assertNotNull($service->findConfirmedSettingOf($user));
 
         $this->assertTrue($service->disable($user, $backupCodes[0]));
-        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertNull($this->settingRepository->findSettingOf($user));
     }
 
-    public function testABackupCodeWorksOnceAlsoForAParallelRequestWithAStaleMethod(): void
+    public function testABackupCodeWorksOnceAndLeavesNoChangeForALaterFlush(): void
     {
         $user = $this->createUser();
         $service = $this->service();
         $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
-        $method = $service->findConfirmedMethodOf($user);
-        $this->assertNotNull($method);
-        $staleMethod = clone $method;
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
 
-        $this->assertTrue($service->verifySecondFactor($user, $method, $backupCodes[0]));
-        $this->assertFalse($service->verifySecondFactor($user, $staleMethod, $backupCodes[0]));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0]));
+        $this->assertFalse($service->verifySecondFactor($user, $setting, $backupCodes[0]));
 
-        $storedBackupCodes = json_decode((string) $this->connection->fetchOne(
-            'SELECT backup_codes FROM two_factor_methods WHERE id = ?',
-            [$method->getId()],
-        ), true);
-        $this->assertCount(7, $storedBackupCodes);
-        $this->assertTrue($service->verifySecondFactor($user, $method, $backupCodes[1]));
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+        $unitOfWork->computeChangeSets();
+        $this->assertSame([], $unitOfWork->getEntityChangeSet($setting));
+        $this->assertSame(7, (int) $this->connection->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_backup_codes WHERE two_factor_user_setting_id = ? AND used_at IS NULL',
+            [$setting->getId()],
+        ));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1]));
     }
 
     public function testDisableTotpWithACurrentCode(): void
@@ -246,7 +259,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $secret = $this->enrollTotp($service, $user)['secret'];
 
         $this->assertTrue($service->disable($user, TOTP::createFromSecret($secret)->now()));
-        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertNull($this->settingRepository->findSettingOf($user));
     }
 
     public function testDisableEmailNeedsALoginCodeNotASetupCode(): void
@@ -262,7 +275,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 
         $this->emailCodeService->sendCode($user, TwoFactorPurpose::LOGIN);
         $this->assertTrue($service->disable($user, $this->codeFromLastMail()));
-        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertNull($this->settingRepository->findSettingOf($user));
     }
 
     public function testWrongBackupCodeOnDisableCostsNoAttemptOnTheMailedCode(): void
@@ -299,14 +312,14 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 
         $this->resetService()->resetTwoFactorOf($user);
 
-        $this->assertNull($this->methodRepository->findMethodOf($user));
+        $this->assertNull($this->settingRepository->findSettingOf($user));
         $this->assertSame(0, $this->codeRepository->countCodesOfSince($user, $this->clock->now()->modify('-1 year')));
     }
 
     public function testSubjectServiceFindsBothOwnerTypes(): void
     {
         $user = $this->createUser();
-        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+        $superAdminUser = $this->createSuperAdminUser();
         $subjectService = static::getContainer()->get(TwoFactorSubjectService::class);
 
         $this->assertSame($user, $subjectService->findSubject(TwoFactorOwnerType::USER, (int) $user->getId()));
@@ -337,11 +350,14 @@ class TwoFactorSetupServiceTest extends KernelTestCase
     private function service(string $mode = 'optional'): TwoFactorSetupService
     {
         return new TwoFactorSetupService(
-            $this->methodRepository,
+            $this->settingRepository,
+            static::getContainer()->get(TwoFactorMethodTypeRepository::class),
+            $this->backupCodeService,
             $this->totpService,
             $this->emailCodeService,
             $this->resetService(),
             $this->policyService($mode),
+            $this->entityManager,
             'Test Issuer',
         );
     }
@@ -369,7 +385,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
 
     private function resetService(): TwoFactorResetService
     {
-        return new TwoFactorResetService($this->methodRepository, $this->codeRepository);
+        return new TwoFactorResetService($this->settingRepository, $this->codeRepository);
     }
 
     /**
@@ -430,15 +446,26 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         return $user;
     }
 
-    private function createSuperAdminUserWithoutEmail(): SuperAdminUser
+    private function createSuperAdminUser(): SuperAdminUser
     {
         $superAdminUser = new SuperAdminUser();
-        $superAdminUser->setUsername(sprintf('setup-no-email-%s', uniqid()));
+        $superAdminUser->setEmail(sprintf('two-factor-setup-%s@example.com', uniqid('', true)));
         $superAdminUser->setPassword('hash');
 
         $this->entityManager->persist($superAdminUser);
         $this->entityManager->flush();
         $this->superAdminUserIds[] = (int) $superAdminUser->getId();
+
+        return $superAdminUser;
+    }
+
+    /**
+     * A stored super admin always has an address (super_admin_users.email is required), so this one is not stored.
+     */
+    private function newSuperAdminUserWithoutEmail(): SuperAdminUser
+    {
+        $superAdminUser = new SuperAdminUser();
+        $superAdminUser->setPassword('hash');
 
         return $superAdminUser;
     }

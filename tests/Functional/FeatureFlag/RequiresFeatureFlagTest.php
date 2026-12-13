@@ -40,7 +40,7 @@ class RequiresFeatureFlagTest extends WebTestCase
             $this->connection()->executeStatement('DELETE FROM users WHERE email = ?', [$email]);
         }
 
-        $this->connection()->executeStatement("DELETE FROM super_admin_users WHERE username LIKE 'flag-admin-%'");
+        $this->connection()->executeStatement("DELETE FROM super_admin_users WHERE email LIKE 'flag-admin-%'");
 
         parent::tearDown();
     }

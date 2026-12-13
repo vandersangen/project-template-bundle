@@ -18,10 +18,10 @@ trait SuperAdminLoginTrait
         /** @var UserPasswordHasherInterface $hasher */
         $hasher = $container->get(UserPasswordHasherInterface::class);
 
-        $username = 'test-superadmin-' . uniqid();
+        $username = sprintf('test-superadmin-%s@example.com', uniqid());
         $password = 'test';
         $user = new SuperAdminUser();
-        $user->setUsername($username);
+        $user->setEmail($username);
         $user->setPassword($hasher->hashPassword($user, $password));
         $em->persist($user);
         $em->flush();

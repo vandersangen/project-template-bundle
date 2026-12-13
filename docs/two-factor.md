@@ -1,8 +1,30 @@
 # Tweestapsverificatie (2FA)
 
 Een gebruiker (`User`) of super-admin (`SuperAdminUser`) heeft hoogstens één methode: een authenticator-app (TOTP) of een
-code per mail. De methode staat in `two_factor_methods` (bevestigd of nog in opzet), de verstuurde mailcodes staan als
-gehashte waarden in `two_factor_codes`. Backup-codes (8 stuks, eenmalig getoond) horen bij beide methoden.
+code per mail.
+
+| Tabel | Entity | Inhoud |
+|-------|--------|--------|
+| `two_factor_method_types` | `TwoFactorMethodType` | De soorten methode: `cid` `totp` en `email`, met een `name`. |
+| `two_factor_user_settings` | `TwoFactorUserSetting` | De instelling van een account (bevestigd of nog in opzet): welke methode (FK naar `two_factor_method_types`) en bij TOTP het versleutelde secret. |
+| `two_factor_backup_codes` | `TwoFactorBackupCode` | De backup-codes van een instelling, één rij per code (`code_hash`, `used_at`). Weg met de instelling (`ON DELETE CASCADE`). |
+| `two_factor_codes` | `TwoFactorCode` | De verstuurde mailcodes, als gehashte waarden. |
+
+De soorten komen uit de master data van de module Auth (`src/Auth/.config/master_data/default.php`,
+`bundle:master-data:load`) en worden op `cid` gematcht; de migratie zet ze er ook in, zodat ze er na het migreren al
+staan. Het enum `Auth\Enum\TwoFactorMethodType` blijft de bron van de cids en is wat de services en de API gebruiken;
+`TwoFactorUserSetting::getMethod()` geeft het enum, `getMethodType()` de rij. Opzoeken:
+`TwoFactorUserSettingRepository::findSettingOf()`, `TwoFactorSetupService::findConfirmedSettingOf()`.
+
+### Backup-codes
+
+Bij het bevestigen van een methode krijgt het account 8 backup-codes (`xxxxx-xxxxx`, 10 hexadecimale tekens), eenmalig
+getoond. Opgeslagen wordt alleen een keyed hash (`CredentialEncryptor::keyedHash()`, context `two_factor_backup_code`),
+geen bcrypt. Een code controleren is één query op de hash; verbruiken is
+`UPDATE two_factor_backup_codes SET used_at = :now WHERE id = :id AND used_at IS NULL`: 0 rijen is ongeldig, dus van
+gelijktijdige verzoeken met dezelfde code slaagt er maar één. Er wordt geen entity geladen of gewijzigd, zodat een latere
+flush niets terugschrijft. Hoofdletters, spaties en streepjes in de invoer tellen niet. Nieuwe codes maken
+(`TwoFactorBackupCodeService::replaceBackupCodesOf()`) vervangt alle codes, gebruikt of niet.
 
 ## Modus per gebruikerstype
 
@@ -106,8 +128,8 @@ Foutantwoorden:
 - De limieten worden gelezen en de nieuwe code opgeslagen in één transactie met een lock op de rij van het account
   (`users` of `super_admin_users`); gelijktijdige verzoeken komen dus niet samen langs de limieten. De mail gaat pas na
   de commit weg.
-- Een backup-code wordt verbruikt met een voorwaardelijke `UPDATE` (alleen als de opgeslagen codes nog dezelfde zijn);
-  van gelijktijdige verzoeken met dezelfde backup-code slaagt er dus maar één.
+- Een backup-code wordt verbruikt met een voorwaardelijke `UPDATE … WHERE used_at IS NULL` (zie Backup-codes); van
+  gelijktijdige verzoeken met dezelfde backup-code slaagt er dus maar één.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.
@@ -130,6 +152,10 @@ krijgt daar 401.
 
 ## Super-admins
 
+Een super-admin logt in met zijn e-mailadres (`super_admin_users.email`, voorheen `username`); dat adres is ook het
+adres voor de code per mail (`getTwoFactorEmail()`). `bundle:super-admin:create` vraagt een e-mailadres;
+`bundle:super-admin:change-email <huidig> <nieuw>` wijzigt het, ook vóór de migratie (`docs/super-admin.md`).
+
 2FA voor super-admins gaat alleen via de services (`TwoFactorLoginService`, `TwoFactorSetupService`). De form-login
 van de bundle, `/super-admin/login` (`SuperAdminLoginController`), dwingt de modus niet af: een super-admin komt daar
 binnen met alleen een wachtwoord, ook bij `required`. Een project dat super-admins op `required` zet, mag die login dus
@@ -143,18 +169,27 @@ Een account dat zijn tweede factor kwijt is, gaat uit met:
 
 ```bash
 php bin/console bundle:two-factor:reset user jan@example.com
-php bin/console bundle:two-factor:reset super-admin rick
+php bin/console bundle:two-factor:reset super-admin rick@example.com
 ```
 
-Dit verwijdert de methode (bevestigd of niet) en alle codes. Onbekend account: exit 1. Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
-Een super-admin zonder `email` kan alleen TOTP gebruiken.
+Dit verwijdert de instelling (bevestigd of niet) met haar backup-codes en alle mailcodes. Onbekend account: exit 1.
+Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
 
 ## Migratie `Version20261211090000`
 
-- Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-methode mee naar `two_factor_methods` (zelfde
-  versleutelde secret en backup-hashes).
-- Een niet bevestigde opzet (`totp_pending_secret`) vervalt.
-- Gebruikers met `totp_enabled = 1` maar zonder secret verliezen de vlag.
-- Daarna verdwijnen de `users.totp_*`-kolommen; `super_admin_users` krijgt een optionele `email`.
-- `down()` zet de kolommen terug en kopieert alleen bevestigde TOTP van gebruikers; mailmethoden, methoden van
-  super-admins en alle codes gaan verloren.
+- **Stopt eerst** als een super-admin een `username` heeft die geen geldig e-mailadres is: de melding noemt id en
+  gebruikersnaam van elk. Er is dan nog niets gewijzigd. Zet elk om met
+  `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>` en migreer opnieuw.
+- Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings`, `two_factor_backup_codes` en
+  `two_factor_codes`.
+- Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-instelling mee naar
+  `two_factor_user_settings` (zelfde versleutelde secret).
+- Hun backup-codes gaan **niet** mee: dat waren bcrypt-hashes, die niet naar een keyed hash om te zetten zijn. Ze
+  vervallen; een gebruiker die er nieuwe wil, zet 2FA uit en weer aan.
+- Een niet bevestigde opzet (`totp_pending_secret`) vervalt; gebruikers met `totp_enabled = 1` maar zonder secret
+  verliezen de vlag.
+- Daarna verdwijnen de `users.totp_*`-kolommen, en wordt `super_admin_users.username` hernoemd naar `email` (de unieke
+  index heet dan `uniq_super_admin_users_email`).
+- `down()` zet de kolommen terug en kopieert alleen bevestigde TOTP van gebruikers, zonder backup-codes; mailmethoden,
+  instellingen van super-admins, alle backup-codes en alle mailcodes gaan verloren. `email` heet weer `username` en
+  houdt het adres.

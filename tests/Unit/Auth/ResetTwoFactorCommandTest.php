@@ -36,21 +36,24 @@ class ResetTwoFactorCommandTest extends TestCase
         );
     }
 
-    public function testResetsTheTwoFactorOfASuperAdminFoundByUsername(): void
+    public function testResetsTheTwoFactorOfASuperAdminFoundByEmail(): void
     {
         $superAdmin = new SuperAdminUser();
         $repository = $this->createMock(SuperAdminUserRepository::class);
-        $repository->method('findByUsername')->with('rick')->willReturn($superAdmin);
+        $repository->method('findByEmail')->with('rick@example.com')->willReturn($superAdmin);
         $resetService = $this->createMock(TwoFactorResetService::class);
         $resetService->expects($this->once())->method('resetTwoFactorOf')->with($superAdmin);
         $tester = new CommandTester(
             new ResetTwoFactorCommand($this->createMock(UserService::class), $repository, $resetService),
         );
 
-        $tester->execute(['owner' => 'super-admin', 'identifier' => 'rick']);
+        $tester->execute(['owner' => 'super-admin', 'identifier' => 'rick@example.com']);
 
         $this->assertSame(Command::SUCCESS, $tester->getStatusCode());
-        $this->assertStringContainsString('Tweestapsverificatie van rick is uitgezet', $tester->getDisplay());
+        $this->assertStringContainsString(
+            'Tweestapsverificatie van rick@example.com is uitgezet',
+            $tester->getDisplay(),
+        );
     }
 
     public function testFailsForAnUnknownIdentifier(): void

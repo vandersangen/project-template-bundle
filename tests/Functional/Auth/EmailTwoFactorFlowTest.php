@@ -16,8 +16,10 @@ use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorBackupCodeService;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 
 /**
@@ -204,7 +206,7 @@ class EmailTwoFactorFlowTest extends WebTestCase
     public function testLoginWhoseCodeCannotBeMailedStillGivesAChallengeForABackupCode(): void
     {
         $this->client->disableReboot();
-        $email = $this->createUserWithConfirmedEmailMethod(['ab12cd34ef']);
+        ['email' => $email, 'backupCodes' => $backupCodes] = $this->createUserWithConfirmedEmailMethod();
         static::getContainer()->set('mailer.default_transport', $this->failingTransport());
 
         $login = $this->login($email);
@@ -217,7 +219,7 @@ class EmailTwoFactorFlowTest extends WebTestCase
 
         $verified = $this->json('POST', '/api/auth/2fa/verify', body: [
             'challenge' => $login['challenge'],
-            'code' => 'ab12-cd34-ef',
+            'code' => strtoupper($backupCodes[0]),
         ]);
 
         self::assertResponseIsSuccessful();
@@ -298,11 +300,9 @@ class EmailTwoFactorFlowTest extends WebTestCase
     }
 
     /**
-     * @param array<int, string> $plainBackupCodes The backup codes the method gets, as handed out.
-     *
-     * @return string The address of the new user.
+     * @return array{email: string, backupCodes: list<string>} The address of the new user and its backup codes.
      */
-    private function createUserWithConfirmedEmailMethod(array $plainBackupCodes = []): string
+    private function createUserWithConfirmedEmailMethod(): array
     {
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
 
@@ -313,15 +313,15 @@ class EmailTwoFactorFlowTest extends WebTestCase
         $user->setLastName('Factor');
         $entityManager->persist($user);
 
-        $method = new TwoFactorMethod($user, TwoFactorMethodType::EMAIL);
-        $method->confirm(array_map(
-            static fn (string $plainBackupCode): string => password_hash($plainBackupCode, PASSWORD_DEFAULT),
-            $plainBackupCodes,
-        ));
-        $entityManager->persist($method);
+        $methodType = static::getContainer()->get(TwoFactorMethodTypeRepository::class)
+            ->getTypeByCid(TwoFactorMethodType::EMAIL);
+        $setting = new TwoFactorUserSetting($user, $methodType);
+        $setting->confirm();
+        $entityManager->persist($setting);
         $entityManager->flush();
+        $backupCodes = static::getContainer()->get(TwoFactorBackupCodeService::class)->replaceBackupCodesOf($setting);
 
-        return (string) $user->getEmail();
+        return ['email' => (string) $user->getEmail(), 'backupCodes' => $backupCodes];
     }
 
     /**

@@ -13,14 +13,11 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  *
  * Secrets are handled in plaintext here but are always stored encrypted at
  * rest via {@see CredentialEncryptor} (encryptSecret/decryptSecret). Backup
- * codes are returned in plaintext once (to show the user) and otherwise only
- * ever stored/compared as password hashes.
+ * codes are made and checked by TwoFactorBackupCodeService.
  */
 class TotpService
 {
     private const int CODE_LENGTH = 6;
-    private const int BACKUP_CODE_COUNT = 8;
-    private const int BACKUP_CODE_BYTES = 5; // -> 10 hex chars
 
     // RFC 6238 recommends a 160-bit (20-byte) secret. This is what the common
     // authenticator apps expect and keeps the enrolment QR comfortably scannable;
@@ -85,52 +82,6 @@ class TotpService
     public function isShapedLikeCode(#[SensitiveParameter] string $code): bool
     {
         return preg_match(sprintf('/^\d{%d}$/', self::CODE_LENGTH), $this->normalize($code)) === 1;
-    }
-
-    /**
-     * Generate a fresh set of one-time recovery codes.
-     *
-     * @return array{plain: list<string>, hashed: list<string>}
-     *         'plain' is shown to the user once; 'hashed' is what gets stored.
-     */
-    public function generateBackupCodes(): array
-    {
-        $plain = [];
-        $hashed = [];
-
-        for ($i = 0; $i < self::BACKUP_CODE_COUNT; $i++) {
-            $raw = bin2hex(random_bytes(self::BACKUP_CODE_BYTES));
-            $plain[] = substr($raw, 0, 5) . '-' . substr($raw, 5, 5);
-            $hashed[] = password_hash($raw, PASSWORD_DEFAULT);
-        }
-
-        return ['plain' => $plain, 'hashed' => $hashed];
-    }
-
-    /**
-     * Consume a recovery code: if it matches one of the stored hashes, return
-     * the remaining hashes (with the used one removed); otherwise return null.
-     *
-     * @param array<int, string> $hashes
-     *
-     * @return array<int, string>|null
-     */
-    public function consumeBackupCode(array $hashes, #[SensitiveParameter] string $code): ?array
-    {
-        $candidate = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $code) ?? '');
-        if ($candidate === '') {
-            return null;
-        }
-
-        foreach ($hashes as $index => $hash) {
-            if (password_verify($candidate, $hash)) {
-                unset($hashes[$index]);
-
-                return array_values($hashes);
-            }
-        }
-
-        return null;
     }
 
     public function encryptSecret(#[SensitiveParameter] string $secret): string

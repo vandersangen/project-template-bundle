@@ -12,8 +12,13 @@ use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 
+/**
+ * A super admin of the project. The email address is the login identifier and the address a two-factor code by mail
+ * goes to.
+ */
 #[ORM\Entity(repositoryClass: SuperAdminUserRepository::class)]
 #[ORM\Table(name: 'super_admin_users')]
+#[ORM\UniqueConstraint(name: 'uniq_super_admin_users_email', columns: ['email'])]
 class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterface, TwoFactorSubject
 {
     #[ORM\Id]
@@ -21,17 +26,11 @@ class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterfac
     #[ORM\Column]
     private ?int $id = null;
 
-    #[ORM\Column(length: 180, unique: true)]
-    private ?string $username = null;
+    #[ORM\Column(length: 180)]
+    private ?string $email = null;
 
     #[ORM\Column(length: 255)]
     private ?string $password = null;
-
-    /**
-     * The address a two-factor code by mail goes to. Optional: without it the super admin can only use TOTP.
-     */
-    #[ORM\Column(length: 180, nullable: true)]
-    private ?string $email = null;
 
     #[ORM\Column]
     private ?DateTimeImmutable $createdAt = null;
@@ -46,25 +45,18 @@ class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterfac
         return $this->id;
     }
 
-    public function getUsername(): ?string
-    {
-        return $this->username;
-    }
-
-    public function setUsername(string $username): static
-    {
-        $this->username = $username;
-        return $this;
-    }
-
     public function getEmail(): ?string
     {
         return $this->email;
     }
 
-    public function setEmail(?string $email): static
+    /**
+     * @param string $email The email address: the login identifier, and where a code by mail goes.
+     */
+    public function setEmail(string $email): static
     {
         $this->email = $email;
+
         return $this;
     }
 
@@ -102,12 +94,12 @@ class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterfac
 
     public function getTwoFactorAccountName(): string
     {
-        return (string) $this->username;
+        return (string) $this->email;
     }
 
     public function getUserIdentifier(): string
     {
-        return (string) $this->username;
+        return (string) $this->email;
     }
 
     public function getRoles(): array

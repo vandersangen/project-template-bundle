@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
+use Doctrine\ORM\EntityManagerInterface;
 use SensitiveParameter;
-use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorMethod;
+use Throwable;
+use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
@@ -17,34 +19,43 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentExcept
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorMethodTypeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorUserTypeException;
-use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorUserSettingRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorSetupStart;
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 
 /**
- * Sets up, confirms and switches off the two-factor method of an account.
+ * Sets up, confirms and switches off the two-factor setting of an account.
  *
- * A setup is a two-step handshake: startSetup() stores an unconfirmed method (and mails a code for the method by
+ * A setup is a two-step handshake: startSetup() stores an unconfirmed setting (and mails a code for the method by
  * mail), and confirmSetup() switches it on once the account proves it can produce a valid code. Only then are the
  * one-time backup codes handed out, exactly once.
  */
 readonly class TwoFactorSetupService
 {
     /**
-     * @param TwoFactorMethodRepository $methodRepository The methods.
-     * @param TotpService               $totpService      Secrets, TOTP codes and backup codes.
-     * @param EmailTwoFactorCodeService $emailCodeService Codes by mail.
-     * @param TwoFactorResetService     $resetService     Removes a method and its codes.
-     * @param TwoFactorPolicyService    $policyService    The mode of the account's user type.
-     * @param string                    $issuer           The issuer name shown in an authenticator app.
+     * @param TwoFactorUserSettingRepository $settingRepository    The settings.
+     * @param TwoFactorMethodTypeRepository  $methodTypeRepository The method types.
+     * @param TwoFactorBackupCodeService     $backupCodeService    The backup codes.
+     * @param TotpService                    $totpService          Secrets and TOTP codes.
+     * @param EmailTwoFactorCodeService      $emailCodeService     Codes by mail.
+     * @param TwoFactorResetService          $resetService         Removes a setting and its codes.
+     * @param TwoFactorPolicyService         $policyService        The mode of the account's user type.
+     * @param EntityManagerInterface         $entityManager        Confirms a setting and stores its backup codes in
+     *                                                             one transaction.
+     * @param string                         $issuer               The issuer name shown in an authenticator app.
      */
     public function __construct(
-        private TwoFactorMethodRepository $methodRepository,
+        private TwoFactorUserSettingRepository $settingRepository,
+        private TwoFactorMethodTypeRepository $methodTypeRepository,
+        private TwoFactorBackupCodeService $backupCodeService,
         private TotpService $totpService,
         private EmailTwoFactorCodeService $emailCodeService,
         private TwoFactorResetService $resetService,
         private TwoFactorPolicyService $policyService,
+        private EntityManagerInterface $entityManager,
         private string $issuer,
     ) {
     }
@@ -64,6 +75,7 @@ readonly class TwoFactorSetupService
      * @throws TwoFactorCodeResendTooSoonException When the previous setup code by mail is younger than allowed.
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
+     * @throws UnknownTwoFactorMethodTypeException When the method type is missing from two_factor_method_types.
      */
     public function startSetup(TwoFactorSubject $subject, TwoFactorMethodType $method): TwoFactorSetupStart
     {
@@ -72,31 +84,33 @@ readonly class TwoFactorSetupService
             throw new TwoFactorNotAvailableException();
         }
 
-        $existingMethod = $this->methodRepository->findMethodOf($subject);
+        $existingSetting = $this->settingRepository->findSettingOf($subject);
 
-        if ($existingMethod !== null && $existingMethod->isConfirmed()) {
+        if ($existingSetting !== null && $existingSetting->isConfirmed()) {
             throw new TwoFactorAlreadyEnabledException();
         }
+
+        $methodType = $this->methodTypeRepository->getTypeByCid($method);
 
         if ($method === TwoFactorMethodType::EMAIL) {
             $this->emailCodeService->sendCode($subject, TwoFactorPurpose::SETUP);
         }
 
-        if ($existingMethod !== null) {
-            $this->methodRepository->remove($existingMethod);
+        if ($existingSetting !== null) {
+            $this->settingRepository->remove($existingSetting);
         }
 
-        $newMethod = new TwoFactorMethod($subject, $method);
+        $newSetting = new TwoFactorUserSetting($subject, $methodType);
 
         if ($method === TwoFactorMethodType::EMAIL) {
-            $this->methodRepository->save($newMethod);
+            $this->settingRepository->save($newSetting);
 
             return new TwoFactorSetupStart($method, null, null);
         }
 
         $secret = $this->totpService->generateSecret();
-        $newMethod->setTotpSecret($this->totpService->encryptSecret($secret));
-        $this->methodRepository->save($newMethod);
+        $newSetting->setTotpSecret($this->totpService->encryptSecret($secret));
+        $this->settingRepository->save($newSetting);
 
         $otpauthUri = $this->totpService->buildProvisioningUri(
             $secret,
@@ -118,40 +132,48 @@ readonly class TwoFactorSetupService
      * @throws TwoFactorAlreadyEnabledException  When the account has a confirmed method.
      * @throws TwoFactorSetupNotStartedException When no setup was started.
      * @throws InvalidTwoFactorCodeException     When the code is wrong.
+     * @throws Throwable                         When storing fails; the transaction is then rolled back.
      */
     public function confirmSetup(TwoFactorSubject $subject, #[SensitiveParameter] string $code): array
     {
-        $method = $this->methodRepository->findMethodOf($subject);
+        $setting = $this->settingRepository->findSettingOf($subject);
 
-        if ($method === null) {
+        if ($setting === null) {
             throw new TwoFactorSetupNotStartedException();
         }
 
-        if ($method->isConfirmed()) {
+        if ($setting->isConfirmed()) {
             throw new TwoFactorAlreadyEnabledException();
         }
 
-        if (!$this->isValidSetupCode($subject, $method, $code)) {
+        if (!$this->isValidSetupCode($subject, $setting, $code)) {
             throw new InvalidTwoFactorCodeException();
         }
 
-        $backupCodes = $this->totpService->generateBackupCodes();
-        $method->confirm($backupCodes['hashed']);
-        $this->methodRepository->save($method);
+        $this->entityManager->beginTransaction();
 
-        return $backupCodes['plain'];
+        try {
+            $backupCodes = $this->confirmWithNewBackupCodes($setting);
+            $this->entityManager->commit();
+        } catch (Throwable $exception) {
+            $this->rollBackWhenActive();
+
+            throw $exception;
+        }
+
+        return $backupCodes;
     }
 
     /**
      * @param TwoFactorSubject $subject The account.
      *
-     * @return TwoFactorMethod|null The confirmed method of the account, or null when two-factor is off.
+     * @return TwoFactorUserSetting|null The confirmed setting of the account, or null when two-factor is off.
      */
-    public function findConfirmedMethodOf(TwoFactorSubject $subject): ?TwoFactorMethod
+    public function findConfirmedSettingOf(TwoFactorSubject $subject): ?TwoFactorUserSetting
     {
-        $method = $this->methodRepository->findMethodOf($subject);
+        $setting = $this->settingRepository->findSettingOf($subject);
 
-        return $method !== null && $method->isConfirmed() ? $method : null;
+        return $setting !== null && $setting->isConfirmed() ? $setting : null;
     }
 
     /**
@@ -167,13 +189,13 @@ readonly class TwoFactorSetupService
      */
     public function disable(TwoFactorSubject $subject, #[SensitiveParameter] string $code): bool
     {
-        $method = $this->findConfirmedMethodOf($subject);
+        $setting = $this->findConfirmedSettingOf($subject);
 
-        if ($method === null) {
+        if ($setting === null) {
             return false;
         }
 
-        if (!$this->verifySecondFactor($subject, $method, $code)) {
+        if (!$this->verifySecondFactor($subject, $setting, $code)) {
             return false;
         }
 
@@ -183,76 +205,88 @@ readonly class TwoFactorSetupService
     }
 
     /**
-     * Checks the second factor of a confirmed method: a code of the method, or an unused backup code, which is then
-     * used up. A backup code is used up with a conditional update, so of parallel requests with it only one succeeds.
+     * Checks the second factor of a confirmed setting: a code of its method, or an unused backup code, which is then
+     * used up (TwoFactorBackupCodeService::useBackupCode(): of parallel requests with it only one succeeds).
      *
      * Which of the two is decided by the shape of the input: exactly as many digits as a code of the method has is a
      * code of the method, anything else a backup code. So a backup code never costs an attempt on a code by mail.
      *
-     * @param TwoFactorSubject $subject The account.
-     * @param TwoFactorMethod  $method  The confirmed method of the account.
-     * @param string           $code    The code as typed.
+     * @param TwoFactorSubject     $subject The account.
+     * @param TwoFactorUserSetting $setting The confirmed setting of the account.
+     * @param string               $code    The code as typed.
      *
      * @return bool Whether the code proves the second factor.
      */
     public function verifySecondFactor(
         TwoFactorSubject $subject,
-        TwoFactorMethod $method,
+        TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
     ): bool {
-        if ($this->isShapedLikeMethodCode($method, $code)) {
-            return $this->isValidMethodCode($subject, $method, $code);
+        if ($this->isShapedLikeMethodCode($setting, $code)) {
+            return $this->isValidMethodCode($subject, $setting, $code);
         }
 
-        $backupCodes = $method->getBackupCodes() ?? [];
-        $remainingBackupCodes = $this->totpService->consumeBackupCode($backupCodes, $code);
-
-        if ($remainingBackupCodes === null) {
-            return false;
-        }
-
-        if (!$this->methodRepository->replaceBackupCodesOnce($method, $backupCodes, $remainingBackupCodes)) {
-            return false;
-        }
-
-        $method->replaceBackupCodes($remainingBackupCodes);
-
-        return true;
+        return $this->backupCodeService->useBackupCode($setting, $code);
     }
 
     /**
-     * @param TwoFactorMethod $method The method.
-     * @param string          $code   The code as typed.
+     * Confirms the setting and replaces its backup codes; runs inside the transaction of confirmSetup().
+     *
+     * @param TwoFactorUserSetting $setting The setting whose setup code was valid.
+     *
+     * @return list<string> The plain backup codes.
+     */
+    private function confirmWithNewBackupCodes(TwoFactorUserSetting $setting): array
+    {
+        $setting->confirm();
+        $this->settingRepository->save($setting);
+
+        return $this->backupCodeService->replaceBackupCodesOf($setting);
+    }
+
+    /**
+     * Rolls back the transaction of confirmSetup() when it is still open.
+     */
+    private function rollBackWhenActive(): void
+    {
+        if ($this->entityManager->getConnection()->isTransactionActive()) {
+            $this->entityManager->rollback();
+        }
+    }
+
+    /**
+     * @param TwoFactorUserSetting $setting The setting.
+     * @param string               $code    The code as typed.
      *
      * @return bool Whether the input has the shape of a code of the method rather than of a backup code.
      */
-    private function isShapedLikeMethodCode(TwoFactorMethod $method, #[SensitiveParameter] string $code): bool
+    private function isShapedLikeMethodCode(TwoFactorUserSetting $setting, #[SensitiveParameter] string $code): bool
     {
-        return match ($method->getMethod()) {
+        return match ($setting->getMethod()) {
             TwoFactorMethodType::EMAIL => $this->emailCodeService->isShapedLikeCode($code),
             TwoFactorMethodType::TOTP => $this->totpService->isShapedLikeCode($code),
         };
     }
 
     /**
-     * @param TwoFactorSubject $subject The account.
-     * @param TwoFactorMethod  $method  The unconfirmed method.
-     * @param string           $code    The code as typed.
+     * @param TwoFactorSubject     $subject The account.
+     * @param TwoFactorUserSetting $setting The unconfirmed setting.
+     * @param string               $code    The code as typed.
      *
-     * @return bool Whether the code confirms the method.
+     * @return bool Whether the code confirms the setting.
      *
-     * @throws TwoFactorSetupNotStartedException When a TOTP method has no secret.
+     * @throws TwoFactorSetupNotStartedException When a TOTP setting has no secret.
      */
     private function isValidSetupCode(
         TwoFactorSubject $subject,
-        TwoFactorMethod $method,
+        TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
     ): bool {
-        if ($method->getMethod() === TwoFactorMethodType::EMAIL) {
+        if ($setting->getMethod() === TwoFactorMethodType::EMAIL) {
             return $this->emailCodeService->verifyCode($subject, TwoFactorPurpose::SETUP, $code);
         }
 
-        $encryptedSecret = $method->getTotpSecret();
+        $encryptedSecret = $setting->getTotpSecret();
 
         if ($encryptedSecret === null) {
             throw new TwoFactorSetupNotStartedException();
@@ -262,22 +296,22 @@ readonly class TwoFactorSetupService
     }
 
     /**
-     * @param TwoFactorSubject $subject The account.
-     * @param TwoFactorMethod  $method  The confirmed method.
-     * @param string           $code    The code as typed.
+     * @param TwoFactorSubject     $subject The account.
+     * @param TwoFactorUserSetting $setting The confirmed setting.
+     * @param string               $code    The code as typed.
      *
-     * @return bool Whether the code is a valid TOTP code, or a valid login code by mail, of the method.
+     * @return bool Whether the code is a valid TOTP code, or a valid login code by mail, of the setting.
      */
     private function isValidMethodCode(
         TwoFactorSubject $subject,
-        TwoFactorMethod $method,
+        TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
     ): bool {
-        if ($method->getMethod() === TwoFactorMethodType::EMAIL) {
+        if ($setting->getMethod() === TwoFactorMethodType::EMAIL) {
             return $this->emailCodeService->verifyCode($subject, TwoFactorPurpose::LOGIN, $code);
         }
 
-        $encryptedSecret = $method->getTotpSecret();
+        $encryptedSecret = $setting->getTotpSecret();
 
         if ($encryptedSecret === null) {
             return false;

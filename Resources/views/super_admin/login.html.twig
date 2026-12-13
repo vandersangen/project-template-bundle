@@ -57,13 +57,13 @@
             <form method="post" action="{{ path('super_admin_login') }}">
                 <input type="hidden" name="_csrf_token" value="{{ csrf_token('authenticate') }}">
                 <div class="mb-3">
-                    <label for="username" class="form-label fw-semibold">Gebruikersnaam</label>
+                    <label for="email" class="form-label fw-semibold">E-mailadres</label>
                     <div class="input-group">
                         <span class="input-group-text"><i class="fa-solid fa-user"></i></span>
-                        <input type="text" id="username" name="_username"
+                        <input type="email" id="email" name="_username"
                                class="form-control" value="{{ last_username }}"
                                autocomplete="username" required autofocus
-                               placeholder="Gebruikersnaam">
+                               placeholder="E-mailadres">
                     </div>
                 </div>
                 <div class="mb-4">

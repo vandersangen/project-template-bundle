@@ -16,7 +16,7 @@ security:
         super_admin_provider:
             entity:
                 class: VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser
-                property: username
+                property: email
         # Test only: the stateless super-admin API accepts a super admin and a plain user,
         # so a plain user is refused by the controller (403), not by the firewall.
         test_api_user_provider:

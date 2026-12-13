@@ -11,15 +11,32 @@ alle consumers bij hun eerstvolgende `composer update`.
   `optional`); een resolver (`TwoFactorUserTypeResolverInterface`) zegt bij welk type een account hoort, een renderer
   (`TwoFactorCodeMailRendererInterface`) maakt de mail. Nieuw: `MailService::sendNow()`, de routes
   `/api/auth/2fa/{resend,setup,setup/confirm}`, `/api/profile/2fa/email/{setup,enable,code}`, het commando
-  `bundle:two-factor:reset <user|super-admin> <e-mailadres|gebruikersnaam>` en een optioneel `email` op
-  `SuperAdminUser`.
+  `bundle:two-factor:reset <user|super-admin> <e-mailadres>` en `bundle:super-admin:change-email <huidig> <nieuw>`.
+  De 2FA-gegevens staan in `two_factor_method_types` (uit master data, `cid` `totp`/`email`), `two_factor_user_settings`,
+  `two_factor_backup_codes` en `two_factor_codes`.
   - **Breaking, lees dit vóór het updaten:**
     - Nieuwe vereiste dependency: `symfony/clock` (`^7.4 || ^8.0`, in `composer.json`); die komt bij elke consumer mee
       bij `composer update`.
     - `User` heeft de acht TOTP-methodes niet meer: `isTotpEnabled`, `setTotpEnabled`, `getTotpSecret`,
       `setTotpSecret`, `getTotpPendingSecret`, `setTotpPendingSecret`, `getTotpBackupCodes`, `setTotpBackupCodes`. De
-      kolommen `users.totp_*` zijn weg; de gegevens staan in `two_factor_methods`
-      (`TwoFactorMethodRepository::findMethodOf()`).
+      kolommen `users.totp_*` zijn weg; de instelling staat in `two_factor_user_settings`
+      (`TwoFactorUserSettingRepository::findSettingOf()`), de soort methode via een FK in `two_factor_method_types`.
+    - **Bestaande backup-codes vervallen.** Ze stonden als bcrypt-hashes in `users.totp_backup_codes` en zijn niet om
+      te zetten naar de keyed hashes van `two_factor_backup_codes`. Gebruikers met TOTP houden hun app, maar hebben
+      geen backup-codes meer tot ze 2FA uit- en weer aanzetten; meld dat aan je gebruikers.
+    - `TotpService::generateBackupCodes()` en `consumeBackupCode()` zijn weg; backup-codes gaan via
+      `TwoFactorBackupCodeService` (`replaceBackupCodesOf()`, `useBackupCode()`).
+    - **Super-admins loggen in met een e-mailadres.** `super_admin_users.username` heet `email`;
+      `SuperAdminUser::getUsername()`/`setUsername()` en `SuperAdminUserRepository::findByUsername()` zijn vervangen
+      door `getEmail()`/`setEmail()` en `findByEmail()`. `bundle:super-admin:create` vraagt een e-mailadres (de optie
+      `--email` is weg). Stappen per project:
+      1. Update de bundle, maar migreer nog niet.
+      2. Zet per super-admin wiens gebruikersnaam geen e-mailadres is:
+         `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>`. Doe je dat niet, dan stopt de
+         migratie met een lijst van die super-admins (en wijzigt niets).
+      3. Migreer.
+      4. Zet in de eigen `security.yaml` bij de provider van `SuperAdminUser` `property: email` in plaats van
+         `property: username`, en laat een eigen superbeheer-login (zoals die van RENCO) op het e-mailadres inloggen.
     - `TwoFactorChallengeService::mint(subject, purpose)` en `resolve(challenge, purpose)` vervangen `mint(int)` en
       `resolveUserId()`; de constructor vraagt een `ClockInterface`.
     - De binding van `$issuer` is van `TwoFactorController` naar het nieuwe `TwoFactorSetupService` verhuisd.
@@ -30,10 +47,11 @@ alle consumers bij hun eerstvolgende `composer update`.
     - `GET /api/profile/2fa/status` geeft naast `enabled` nu ook `method` (`totp`, `email` of `null`).
     - Maak `/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` publiek in de eigen
       `security.yaml`, zoals `/api/auth/2fa/verify` (zie `tests/App/config/packages/security.yaml`).
-  - **Migratie `Version20261211090000`:** bevestigde TOTP van gebruikers gaat mee naar `two_factor_methods`; een niet
-    bevestigde opzet (`totp_pending_secret`) vervalt; wie `totp_enabled = 1` had zonder secret verliest de vlag.
-    `down()` bewaart alleen bevestigde TOTP van gebruikers; mailmethoden, methoden van super-admins en alle codes gaan
-    verloren.
+  - **Migratie `Version20261211090000`:** stopt vooraf als een super-admin een gebruikersnaam heeft die geen geldig
+    e-mailadres is (zie hierboven). Bevestigde TOTP van gebruikers gaat mee naar `two_factor_user_settings`, zonder
+    backup-codes; een niet bevestigde opzet (`totp_pending_secret`) vervalt; wie `totp_enabled = 1` had zonder secret
+    verliest de vlag. `down()` bewaart alleen bevestigde TOTP van gebruikers, zonder backup-codes; mailmethoden,
+    instellingen van super-admins, backup-codes en mailcodes gaan verloren.
   - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
     (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
   - Een login binnen `resend_after_seconds` na een eerdere code, na het uurlimiet, zonder mailadres of met een mail die

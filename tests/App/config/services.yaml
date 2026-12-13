@@ -3,7 +3,7 @@ services:
         autowire: true
         autoconfigure: true
 
-    # Optional: load with doctrine:fixtures:load in test env to get a SuperAdmin user (username: superadmin, password: test)
+    # Optional: load with doctrine:fixtures:load in test env to get a SuperAdmin user (email: superadmin@example.com, password: test)
     VanDerSangen\ProjectTemplateBundle\Tests\App\DataFixtures\SuperAdminUserFixture:
         tags: [doctrine.fixture.orm]
 

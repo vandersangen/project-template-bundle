@@ -56,11 +56,6 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
      */
     private array $userIds = [];
 
-    /**
-     * @var list<int>
-     */
-    private array $superAdminUserIds = [];
-
     protected function setUp(): void
     {
         self::bootKernel();
@@ -78,10 +73,6 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
     {
         foreach ($this->userIds as $userId) {
             $this->connection->executeStatement('DELETE FROM users WHERE id = ?', [$userId]);
-        }
-
-        foreach ($this->superAdminUserIds as $superAdminUserId) {
-            $this->connection->executeStatement('DELETE FROM super_admin_users WHERE id = ?', [$superAdminUserId]);
         }
 
         parent::tearDown();
@@ -422,7 +413,7 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
 
     public function testNoEmailAddressThrows(): void
     {
-        $superAdminUser = $this->createSuperAdminUserWithoutEmail();
+        $superAdminUser = $this->newSuperAdminUserWithoutEmail();
 
         try {
             $this->service()->sendCode($superAdminUser, TwoFactorPurpose::LOGIN);
@@ -572,15 +563,13 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         return $user;
     }
 
-    private function createSuperAdminUserWithoutEmail(): SuperAdminUser
+    /**
+     * A stored super admin always has an address (super_admin_users.email is required), so this one is not stored.
+     */
+    private function newSuperAdminUserWithoutEmail(): SuperAdminUser
     {
         $superAdminUser = new SuperAdminUser();
-        $superAdminUser->setUsername(sprintf('no-email-%s', uniqid()));
         $superAdminUser->setPassword('hash');
-
-        $this->entityManager->persist($superAdminUser);
-        $this->entityManager->flush();
-        $this->superAdminUserIds[] = (int) $superAdminUser->getId();
 
         return $superAdminUser;
     }

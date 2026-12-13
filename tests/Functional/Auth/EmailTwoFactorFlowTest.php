@@ -80,21 +80,31 @@ class EmailTwoFactorFlowTest extends WebTestCase
         self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
     }
 
-    public function testSecondLoginWithinAMinuteAsksForTheCodeWithoutANewMail(): void
+    public function testSecondLoginWithinAMinuteMailsANewCodeAndTheFirstStopsWorking(): void
     {
         $enrolled = $this->enrollEmail();
         $this->login($enrolled['email']);
-        $code = $this->codeFromLastMail();
+        $firstCode = $this->codeFromLastMail();
 
         $secondLogin = $this->login($enrolled['email']);
 
         self::assertResponseIsSuccessful();
         self::assertTrue($secondLogin['twoFactorRequired']);
-        self::assertSame(0, $this->countCodeMails());
+        self::assertTrue($secondLogin['codeSent']);
+        self::assertSame(1, $this->countCodeMails());
+        $secondCode = $this->codeFromLastMail();
+
+        if ($firstCode !== $secondCode) {
+            $this->json('POST', '/api/auth/2fa/verify', body: [
+                'challenge' => $secondLogin['challenge'],
+                'code' => $firstCode,
+            ]);
+            self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
+        }
 
         $this->json('POST', '/api/auth/2fa/verify', body: [
             'challenge' => $secondLogin['challenge'],
-            'code' => $code,
+            'code' => $secondCode,
         ]);
         self::assertResponseIsSuccessful();
     }

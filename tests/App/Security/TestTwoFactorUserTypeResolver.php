@@ -9,7 +9,8 @@ use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface;
 
 /**
  * A user whose email starts with "required-" is a member, one starting with "off-" an outsider (mode off), one
- * starting with "unknown-" of a type that is not configured, everyone else (a super admin included) is an admin.
+ * starting with "unknown-" of a type that is not configured, "apponly-" may only use an app and must, "mailonly-" may
+ * only use the mail; everyone else (a super admin included) is an admin.
  */
 final readonly class TestTwoFactorUserTypeResolver implements TwoFactorUserTypeResolverInterface
 {
@@ -30,6 +31,12 @@ final readonly class TestTwoFactorUserTypeResolver implements TwoFactorUserTypeR
 
         if (str_starts_with((string) $subject->getTwoFactorEmail(), 'unknown-')) {
             return 'unconfigured';
+        }
+
+        foreach (['apponly', 'mailonly'] as $userType) {
+            if (str_starts_with((string) $subject->getTwoFactorEmail(), sprintf('%s-', $userType))) {
+                return $userType;
+            }
         }
 
         return 'admin';

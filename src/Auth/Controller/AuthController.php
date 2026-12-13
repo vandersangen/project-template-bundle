@@ -9,10 +9,12 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeE
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
@@ -64,7 +66,11 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'Challenge and code are required'], 400);
         }
 
-        $result = $this->authService->verifyTwoFactor($challenge, (string) $code);
+        try {
+            $result = $this->authService->verifyTwoFactor($challenge, (string) $code);
+        } catch (TooManyTwoFactorAttemptsException $exception) {
+            return $this->tooManyAttemptsResponse($exception);
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Invalid or expired code'], 401);
@@ -122,6 +128,8 @@ class AuthController extends AbstractController
             return $this->invalidChallengeResponse();
         } catch (TwoFactorNotAvailableException) {
             return $this->notAvailableResponse();
+        } catch (TwoFactorMethodNotAllowedException) {
+            return $this->methodNotAllowedResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         } catch (

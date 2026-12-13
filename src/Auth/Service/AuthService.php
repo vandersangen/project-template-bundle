@@ -11,6 +11,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorLoginStepType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
@@ -78,6 +79,8 @@ class AuthService
      *
      * @return array{token: string, user: array<string, mixed>}|null The token payload, or null when the challenge
      *         or the code is invalid.
+     *
+     * @throws TooManyTwoFactorAttemptsException When the user has no attempts left; the code is not checked.
      */
     public function verifyTwoFactor(string $challenge, #[SensitiveParameter] string $code): ?array
     {

@@ -8,10 +8,12 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
@@ -71,6 +73,8 @@ class TwoFactorController extends AbstractController
             $start = $this->setupService->startSetup($user, TwoFactorMethodType::TOTP);
         } catch (TwoFactorNotAvailableException) {
             return $this->notAvailableResponse();
+        } catch (TwoFactorMethodNotAllowedException) {
+            return $this->methodNotAllowedResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         }
@@ -100,6 +104,8 @@ class TwoFactorController extends AbstractController
             $this->setupService->startSetup($user, TwoFactorMethodType::EMAIL);
         } catch (TwoFactorNotAvailableException) {
             return $this->notAvailableResponse();
+        } catch (TwoFactorMethodNotAllowedException) {
+            return $this->methodNotAllowedResponse();
         } catch (TwoFactorAlreadyEnabledException) {
             return $this->alreadyEnabledResponse();
         } catch (
@@ -166,7 +172,13 @@ class TwoFactorController extends AbstractController
 
         // Require a valid current code (or a backup code) to switch 2FA off, so a
         // stolen but still-authenticated session cannot silently disable it.
-        if (!$this->setupService->disable($user, $code)) {
+        try {
+            $disabled = $this->setupService->disable($user, $code);
+        } catch (TooManyTwoFactorAttemptsException $exception) {
+            return $this->tooManyAttemptsResponse($exception);
+        }
+
+        if (!$disabled) {
             return $this->json(['error' => 'Invalid code'], Response::HTTP_BAD_REQUEST);
         }
 

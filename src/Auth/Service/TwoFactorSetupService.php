@@ -14,9 +14,11 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\UnknownTwoFactorMethodTypeException;
@@ -36,16 +38,17 @@ use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 readonly class TwoFactorSetupService
 {
     /**
-     * @param TwoFactorUserSettingRepository $settingRepository    The settings.
-     * @param TwoFactorMethodTypeRepository  $methodTypeRepository The method types.
-     * @param TwoFactorBackupCodeService     $backupCodeService    The backup codes.
-     * @param TotpService                    $totpService          Secrets and TOTP codes.
-     * @param EmailTwoFactorCodeService      $emailCodeService     Codes by mail.
-     * @param TwoFactorResetService          $resetService         Removes a setting and its codes.
-     * @param TwoFactorPolicyService         $policyService        The mode of the account's user type.
-     * @param EntityManagerInterface         $entityManager        Confirms a setting and stores its backup codes in
-     *                                                             one transaction.
-     * @param string                         $issuer               The issuer name shown in an authenticator app.
+     * @param TwoFactorUserSettingRepository $settingRepository     The settings.
+     * @param TwoFactorMethodTypeRepository  $methodTypeRepository  The method types.
+     * @param TwoFactorBackupCodeService     $backupCodeService     The backup codes.
+     * @param TotpService                    $totpService           Secrets and TOTP codes.
+     * @param EmailTwoFactorCodeService      $emailCodeService      Codes by mail.
+     * @param TwoFactorResetService          $resetService          Removes a setting and its codes.
+     * @param TwoFactorPolicyService         $policyService         The mode and methods of the account's user type.
+     * @param TwoFactorAttemptLimiterService $attemptLimiterService Limits the attempts at a second factor.
+     * @param EntityManagerInterface         $entityManager         Confirms a setting and stores its backup codes in
+     *                                                              one transaction.
+     * @param string                         $issuer                The issuer name shown in an authenticator app.
      */
     public function __construct(
         private TwoFactorUserSettingRepository $settingRepository,
@@ -55,6 +58,7 @@ readonly class TwoFactorSetupService
         private EmailTwoFactorCodeService $emailCodeService,
         private TwoFactorResetService $resetService,
         private TwoFactorPolicyService $policyService,
+        private TwoFactorAttemptLimiterService $attemptLimiterService,
         private EntityManagerInterface $entityManager,
         private string $issuer,
     ) {
@@ -69,6 +73,7 @@ readonly class TwoFactorSetupService
      * @return TwoFactorSetupStart What the account needs to confirm the setup.
      *
      * @throws TwoFactorNotAvailableException     When the account's user type has two-factor mode off.
+     * @throws TwoFactorMethodNotAllowedException  When the project or the account's user type does not allow it.
      * @throws UnknownTwoFactorUserTypeException   When the account's user type is not configured.
      * @throws TwoFactorAlreadyEnabledException    When the account has a confirmed method.
      * @throws NoTwoFactorEmailAddressException    When a method by mail is set up for an account without an address.
@@ -82,6 +87,10 @@ readonly class TwoFactorSetupService
         // With mode off a login never asks for the method, so setting one up would only suggest a protection.
         if ($this->policyService->modeFor($subject) === TwoFactorMode::OFF) {
             throw new TwoFactorNotAvailableException();
+        }
+
+        if (!$this->policyService->allowsMethodFor($subject, $method)) {
+            throw new TwoFactorMethodNotAllowedException();
         }
 
         $existingSetting = $this->settingRepository->findSettingOf($subject);
@@ -186,6 +195,8 @@ readonly class TwoFactorSetupService
      * @param string           $code    The code as typed.
      *
      * @return bool Whether the code was valid and the method is removed; false too when no method is confirmed.
+     *
+     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left; the code is not checked.
      */
     public function disable(TwoFactorSubject $subject, #[SensitiveParameter] string $code): bool
     {
@@ -211,22 +222,33 @@ readonly class TwoFactorSetupService
      * Which of the two is decided by the shape of the input: exactly as many digits as a code of the method has is a
      * code of the method, anything else a backup code. So a backup code never costs an attempt on a code by mail.
      *
+     * Every call counts as an attempt of the account (verify_limit, TwoFactorAttemptLimiterService) before the code is
+     * looked at; a right code starts the count again.
+     *
      * @param TwoFactorSubject     $subject The account.
      * @param TwoFactorUserSetting $setting The confirmed setting of the account.
      * @param string               $code    The code as typed.
      *
      * @return bool Whether the code proves the second factor.
+     *
+     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left; the code is not checked.
      */
     public function verifySecondFactor(
         TwoFactorSubject $subject,
         TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
     ): bool {
-        if ($this->isShapedLikeMethodCode($setting, $code)) {
-            return $this->isValidMethodCode($subject, $setting, $code);
+        $this->attemptLimiterService->claimAttemptOf($subject);
+
+        $isValid = $this->isShapedLikeMethodCode($setting, $code)
+            ? $this->isValidMethodCode($subject, $setting, $code)
+            : $this->backupCodeService->useBackupCode($setting, $code);
+
+        if ($isValid) {
+            $this->attemptLimiterService->resetAttemptsOf($subject);
         }
 
-        return $this->backupCodeService->useBackupCode($setting, $code);
+        return $isValid;
     }
 
     /**

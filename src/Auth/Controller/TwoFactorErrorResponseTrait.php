@@ -7,6 +7,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Controller;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
@@ -21,6 +22,14 @@ trait TwoFactorErrorResponseTrait
     {
         return $this->json(
             ['error' => 'Two-factor authentication is not available for this account'],
+            Response::HTTP_FORBIDDEN,
+        );
+    }
+
+    private function methodNotAllowedResponse(): JsonResponse
+    {
+        return $this->json(
+            ['error' => 'This two-factor method is not available for this account'],
             Response::HTTP_FORBIDDEN,
         );
     }
@@ -71,6 +80,18 @@ trait TwoFactorErrorResponseTrait
             ['error' => 'Too many codes, try again later', 'retryAfter' => $retryAfterSeconds],
             Response::HTTP_TOO_MANY_REQUESTS,
             ['Retry-After' => (string) $retryAfterSeconds],
+        );
+    }
+
+    /**
+     * @param TooManyTwoFactorAttemptsException $exception The refused attempt, with the wait.
+     */
+    private function tooManyAttemptsResponse(TooManyTwoFactorAttemptsException $exception): JsonResponse
+    {
+        return $this->json(
+            ['error' => 'Too many attempts, try again later', 'retryAfter' => $exception->retryAfterSeconds],
+            Response::HTTP_TOO_MANY_REQUESTS,
+            ['Retry-After' => (string) $exception->retryAfterSeconds],
         );
     }
 

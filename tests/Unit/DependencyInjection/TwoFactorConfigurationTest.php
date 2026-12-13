@@ -84,4 +84,82 @@ class TwoFactorConfigurationTest extends TestCase
 
         $this->assertSame(9, $config['email_code']['length']);
     }
+
+    public function testBothMethodsAreAllowedByDefault(): void
+    {
+        $config = $this->process([]);
+
+        $this->assertSame(['totp', 'email'], $config['methods']);
+    }
+
+    public function testAProjectCanAllowOneMethod(): void
+    {
+        $config = $this->process(['methods' => ['email']]);
+
+        $this->assertSame(['email'], $config['methods']);
+    }
+
+    public function testAtLeastOneMethodIsAllowed(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['methods' => []]);
+    }
+
+    public function testAnUnknownMethodFails(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['methods' => ['sms']]);
+    }
+
+    public function testAUserTypeWithoutMethodsHasNoOverride(): void
+    {
+        $config = $this->process(['user_types' => ['member' => ['mode' => 'required']]]);
+
+        // Empty means: the methods of two_factor.methods.
+        $this->assertSame(['member' => ['mode' => 'required', 'methods' => []]], $config['user_types']);
+    }
+
+    public function testAUserTypeCanOverrideTheMethods(): void
+    {
+        $config = $this->process(['user_types' => ['member' => ['mode' => 'required', 'methods' => ['totp']]]]);
+
+        $this->assertSame(['totp'], $config['user_types']['member']['methods']);
+    }
+
+    public function testAUserTypeOverrideAllowsAtLeastOneMethod(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['user_types' => ['member' => ['mode' => 'required', 'methods' => []]]]);
+    }
+
+    public function testVerifyLimitDefaultsToFiveAttemptsPerFiveMinutes(): void
+    {
+        $config = $this->process([]);
+
+        $this->assertSame(['limit' => 5, 'interval' => '5 minutes'], $config['verify_limit']);
+    }
+
+    public function testVerifyLimitCanBeOverridden(): void
+    {
+        $config = $this->process(['verify_limit' => ['limit' => 10, 'interval' => '15 minutes']]);
+
+        $this->assertSame(['limit' => 10, 'interval' => '15 minutes'], $config['verify_limit']);
+    }
+
+    public function testVerifyLimitOfZeroFails(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['verify_limit' => ['limit' => 0]]);
+    }
+
+    public function testVerifyLimitIntervalMustBeATimeSpan(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(['verify_limit' => ['interval' => 'soon']]);
+    }
 }

@@ -59,9 +59,7 @@ final readonly class EmailTwoFactorCodeService
 
     /**
      * Makes a new code for the purpose and mails it to the account; the previous code of that purpose stops counting.
-     *
-     * The limits are read and the code is stored in one transaction under a lock on the account, so parallel requests
-     * cannot both pass the limits. The mail goes out after the commit, outside the lock.
+     * Refused while the previous code is younger than resend_after_seconds and can still be used.
      *
      * @param TwoFactorSubject $subject The account the code is for.
      * @param TwoFactorPurpose $purpose What the code is for.
@@ -75,25 +73,25 @@ final readonly class EmailTwoFactorCodeService
      */
     public function sendCode(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
     {
-        $email = $subject->getTwoFactorEmail();
+        $this->sendNewCode($subject, $purpose, true);
+    }
 
-        if ($email === null || $email === '') {
-            throw new NoTwoFactorEmailAddressException();
-        }
-
-        $settings = $this->policyService->emailCodeSettings();
-        $this->entityManager->beginTransaction();
-
-        try {
-            $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings);
-            $this->entityManager->commit();
-        } catch (Throwable $exception) {
-            $this->rollBackWhenActive();
-
-            throw $exception;
-        }
-
-        $this->mailCode($email, $subject, $code, $settings['valid_minutes']);
+    /**
+     * As sendCode(), without the wait after the previous code: a login always mails a new code, and the previous one
+     * stops counting. The hourly limit still applies.
+     *
+     * @param TwoFactorSubject $subject The account the code is for.
+     * @param TwoFactorPurpose $purpose What the code is for.
+     *
+     * @throws NoTwoFactorEmailAddressException When the account has no mail address.
+     * @throws TooManyTwoFactorCodesException   When the account got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException    When the mailer could not send the mail or the address is not valid;
+     *                                          the code then stays stored and counts towards the limits.
+     * @throws Throwable                        When the transaction fails; it is then rolled back.
+     */
+    public function sendCodeAtOnce(TwoFactorSubject $subject, TwoFactorPurpose $purpose): void
+    {
+        $this->sendNewCode($subject, $purpose, false);
     }
 
     /**
@@ -229,32 +227,79 @@ final readonly class EmailTwoFactorCodeService
     }
 
     /**
-     * Locks the account, checks the limits and stores a new code; runs inside the transaction of sendCode().
+     * The limits are read and the code is stored in one transaction under a lock on the account, so parallel requests
+     * cannot both pass the limits. The mail goes out after the commit, outside the lock.
      *
-     * @param TwoFactorSubject   $subject  The account the code is for.
-     * @param TwoFactorPurpose   $purpose  What the code is for.
-     * @param array<string, int> $settings The code settings of TwoFactorPolicyService::emailCodeSettings().
+     * @param TwoFactorSubject $subject                  The account the code is for.
+     * @param TwoFactorPurpose $purpose                  What the code is for.
+     * @param bool             $waitAfterAUsablePrevious Whether resend_after_seconds applies.
+     *
+     * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
+     * @throws TwoFactorCodeResendTooSoonException When the wait applies and the previous code is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException       When the mailer could not send the mail or the address is not valid.
+     * @throws Throwable                           When the transaction fails; it is then rolled back.
+     */
+    private function sendNewCode(
+        TwoFactorSubject $subject,
+        TwoFactorPurpose $purpose,
+        bool $waitAfterAUsablePrevious,
+    ): void {
+        $email = $subject->getTwoFactorEmail();
+
+        if ($email === null || $email === '') {
+            throw new NoTwoFactorEmailAddressException();
+        }
+
+        $settings = $this->policyService->emailCodeSettings();
+        $this->entityManager->beginTransaction();
+
+        try {
+            $code = $this->storeNewCodeWithinLimits($subject, $purpose, $settings, $waitAfterAUsablePrevious);
+            $this->entityManager->commit();
+        } catch (Throwable $exception) {
+            $this->rollBackWhenActive();
+
+            throw $exception;
+        }
+
+        $this->mailCode($email, $subject, $code, $settings['valid_minutes']);
+    }
+
+    /**
+     * Locks the account, checks the limits and stores a new code; runs inside the transaction of sendNewCode().
+     *
+     * @param TwoFactorSubject   $subject                  The account the code is for.
+     * @param TwoFactorPurpose   $purpose                  What the code is for.
+     * @param array<string, int> $settings                 The code settings of
+     *                                                     TwoFactorPolicyService::emailCodeSettings().
+     * @param bool               $waitAfterAUsablePrevious Whether resend_after_seconds applies.
      *
      * @return string The new code, to be mailed.
      *
-     * @throws TwoFactorCodeResendTooSoonException When the previous usable code of the purpose is younger than allowed.
+     * @throws TwoFactorCodeResendTooSoonException When the wait applies and the previous usable code of the purpose is
+     *                                             younger than allowed.
      * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
      */
     private function storeNewCodeWithinLimits(
         TwoFactorSubject $subject,
         TwoFactorPurpose $purpose,
         array $settings,
+        bool $waitAfterAUsablePrevious,
     ): string {
         $this->codeRepository->lockOwnerOf($subject);
         $now = $this->clock->now();
 
-        $this->refuseWhenResentTooSoon(
-            $subject,
-            $purpose,
-            $settings['resend_after_seconds'],
-            $settings['max_attempts'],
-            $now,
-        );
+        if ($waitAfterAUsablePrevious) {
+            $this->refuseWhenResentTooSoon(
+                $subject,
+                $purpose,
+                $settings['resend_after_seconds'],
+                $settings['max_attempts'],
+                $now,
+            );
+        }
+
         $this->refuseWhenHourlyLimitReached($subject, $settings['max_per_hour'], $now);
 
         $this->codeRepository->removeCodesOfOlderThan($subject, $now->modify(self::KEEP_CODES_FOR));
@@ -268,7 +313,7 @@ final readonly class EmailTwoFactorCodeService
     }
 
     /**
-     * Rolls back the transaction of sendCode() when it is still open.
+     * Rolls back the transaction of sendNewCode() when it is still open.
      */
     private function rollBackWhenActive(): void
     {

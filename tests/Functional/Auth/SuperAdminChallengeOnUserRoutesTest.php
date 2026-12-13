@@ -6,6 +6,8 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Functional\Auth;
 
 use Doctrine\ORM\EntityManagerInterface;
 use OTPHP\TOTP;
+use ReflectionMethod;
+use ReflectionParameter;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
@@ -13,7 +15,9 @@ use Symfony\Component\Mime\Email;
 use VanDerSangen\ProjectTemplateBundle\Auth\Entity\TwoFactorUserSetting;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService;
@@ -67,7 +71,10 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         $this->post('/api/auth/2fa/verify', ['challenge' => $challenge, 'code' => $code]);
 
         self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
-        self::assertSame($superAdminUser, $loginService->completeWithCode($challenge, $code));
+        self::assertSame(
+            $superAdminUser,
+            $loginService->completeWithCode($challenge, $code, TwoFactorOwnerType::SUPER_ADMIN),
+        );
     }
 
     public function testSetupConfirmRefusesASuperAdminChallengeWithoutConfirmingTheMethod(): void
@@ -76,7 +83,7 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         $challenge = static::getContainer()->get(TwoFactorChallengeService::class)
             ->mint($superAdminUser, TwoFactorPurpose::SETUP);
         $start = static::getContainer()->get(TwoFactorLoginService::class)
-            ->startSetupWithChallenge($challenge, TwoFactorMethodType::TOTP);
+            ->startSetupWithChallenge($challenge, TwoFactorMethodType::TOTP, TwoFactorOwnerType::SUPER_ADMIN);
 
         $this->post('/api/auth/2fa/setup/confirm', [
             'challenge' => $challenge,
@@ -87,6 +94,43 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         self::assertNull(
             static::getContainer()->get(TwoFactorSetupService::class)->findConfirmedSettingOf($superAdminUser),
         );
+    }
+
+    public function testAChallengeOfTheOtherOwnerTypeIsRefusedByTheService(): void
+    {
+        $superAdminUser = $this->createSuperAdminUser();
+        $challenge = static::getContainer()->get(TwoFactorChallengeService::class)
+            ->mint($superAdminUser, TwoFactorPurpose::SETUP);
+
+        $this->expectException(InvalidTwoFactorChallengeException::class);
+
+        static::getContainer()->get(TwoFactorLoginService::class)
+            ->startSetupWithChallenge($challenge, TwoFactorMethodType::TOTP, TwoFactorOwnerType::USER);
+    }
+
+    /**
+     * Leaving the owner type out used to accept both, so a project's own login that forgot it took a super admin's
+     * challenge on the members' login.
+     */
+    public function testEveryMethodWithAChallengeRequiresTheOwnerType(): void
+    {
+        $methods = ['completeWithCode', 'resendCode', 'startSetupWithChallenge', 'confirmSetupWithChallenge'];
+
+        foreach ($methods as $method) {
+            $ownerType = array_find(
+                (new ReflectionMethod(TwoFactorLoginService::class, $method))->getParameters(),
+                self::isTheOwnerTypeParameter(...),
+            );
+
+            self::assertNotNull($ownerType, sprintf('%s() has no ownerType.', $method));
+            self::assertFalse($ownerType->allowsNull(), sprintf('%s() accepts null as ownerType.', $method));
+            self::assertFalse($ownerType->isOptional(), sprintf('%s() has a default ownerType.', $method));
+        }
+    }
+
+    private static function isTheOwnerTypeParameter(ReflectionParameter $parameter): bool
+    {
+        return $parameter->getName() === 'ownerType';
     }
 
     private function createSuperAdminUser(): SuperAdminUser

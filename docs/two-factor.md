@@ -34,18 +34,23 @@ Een project kent gebruikerstypen en geeft elk een modus (`project_template.two_f
 project_template:
     two_factor:
         issuer: 'Mijn App'            # naam in de authenticator-app (standaard 'App')
+        methods: [totp, email]        # wat ingesteld kan worden; standaard beide, minstens één
         user_types:                   # sleutel: a-z, daarna hoogstens 19 van a-z, 0-9, _
             default: { mode: optional }
-            member: { mode: required }
+            member: { mode: required, methods: [email] }   # methods: optioneel, in plaats van die hierboven
+        verify_limit:                 # pogingen op een tweede factor per account
+            limit: 5
+            interval: '5 minutes'
         email_code:
             length: 6                 # 6 tot en met 9 cijfers
             valid_minutes: 10
             max_attempts: 5           # pogingen per code
-            resend_after_seconds: 60  # minimale tijd na een code die nog bruikbaar is
+            resend_after_seconds: 60  # minimale tijd na een code die nog bruikbaar is (niet bij inloggen)
             max_per_hour: 5           # codes per account per uur, ook gebruikte en verlopen
 ```
 
-Zonder config bestaat er één type `default` met modus `optional`; de `email_code`-waarden hierboven zijn de standaard.
+Zonder config bestaat er één type `default` met modus `optional`, met beide methodes; de `email_code`- en
+`verify_limit`-waarden hierboven zijn de standaard.
 
 | Modus | Inloggen | Instellen |
 |-------|----------|-----------|
@@ -59,6 +64,37 @@ Bij modus `required` geeft `JwtRefreshListener` geen nieuw token (`X-Auth-Token`
 methode, bijvoorbeeld na `disable` of `bundle:two-factor:reset`. Het lopende token wordt niet ingetrokken maar loopt
 gewoon af; de volgende login vraagt eerst een methode in te stellen. Een gebruikerstype dat niet in de config staat
 krijgt ook geen nieuw token.
+
+## Methodes per project en per gebruikerstype
+
+`methods` zegt welke methodes een account kan instellen: `totp`, `email` of beide (standaard). Een gebruikerstype kan
+met een eigen `methods` die lijst vervangen; zonder (of leeg) geldt die van het project. Een lege lijst in de config
+geeft een fout bij het bouwen van de container. Vragen: `TwoFactorPolicyService::methodsFor()` en `allowsMethodFor()`.
+
+- Instellen van een methode die niet mag, geeft `TwoFactorMethodNotAllowedException`: 403 op `/api/auth/2fa/setup`,
+  `/api/profile/2fa/setup` en `/api/profile/2fa/email/setup` (`This two-factor method is not available for this
+  account`). Die controle komt vóór "al ingeschakeld".
+- `methods` in het antwoord van login en register (`twoFactorSetupRequired`) noemt alleen de toegestane methodes; de
+  mailmethode alleen als het account een mailadres heeft.
+- **Een methode die al bevestigd was en daarna uit de config gaat, blijft werken bij inloggen** (en bij `disable`); hij
+  kan alleen niet opnieuw ingesteld worden. Wie hem kwijt wil, zet 2FA uit of laat hem resetten; daarna kiest het
+  account een toegestane methode.
+- Let op bij `required`: een type met alleen `email` en een account zonder mailadres krijgt `methods: []` en kan niet
+  inloggen.
+
+## Pogingen: `verify_limit`
+
+Elke poging op een tweede factor telt per account (`TwoFactorAttemptLimiterService`, symfony/rate-limiter, sliding
+window): een TOTP-code, een mailcode en een backup-code, op `/api/auth/2fa/verify` en `/api/profile/2fa/disable` samen
+(en straks bij het bevestigen van een actie). Standaard 5 per 5 minuten. Daarna geeft elke poging, ook met de goede
+code, `429` met `Retry-After` en `{error: 'Too many attempts, try again later', retryAfter}`; de code wordt dan niet
+bekeken en een backup-code gaat niet op. De telling is per account, niet per challenge: opnieuw inloggen geeft geen
+nieuwe pogingen. Een goede code zet de telling op nul. Een challenge die niet klopt telt niet (die is getekend).
+Bevestigen van het instellen (`setup/confirm`, `enable`) telt niet mee: de mailcode heeft daar zijn eigen
+`max_attempts`, en een TOTP-code raden bij het instellen levert niets op.
+
+De tellingen staan in de applicatiecache (`cache.app`); met Redis delen alle servers ze. Zonder lock kunnen gelijktijdige
+verzoeken samen iets over de grens gaan.
 
 ## De resolver
 
@@ -111,20 +147,22 @@ Foutantwoorden:
 |--------|---------|
 | 400 | Verplicht veld ontbreekt; onbekende `method`; `setup/confirm` of profiel-`enable` zonder gestart instellen; verkeerde code bij profiel-`enable`, `email/enable` of `disable`. |
 | 401 | Ongeldige of verlopen challenge (ook van de verkeerde soort of van een super-admin op deze routes); verkeerde code bij `/api/auth/2fa/verify` en `/api/auth/2fa/setup/confirm`; geen geldig token op `/api/profile/2fa/*`. |
-| 403 | Instellen bij modus `off`. |
+| 403 | Instellen bij modus `off`, of van een methode die het project of het gebruikerstype niet toestaat. |
 | 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode. |
 | 422 | Mailmethode voor een account zonder mailadres. |
-| 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt (met `Retry-After` en `retryAfter`). |
+| 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt; te veel pogingen op `/api/auth/2fa/verify` of `/api/profile/2fa/disable` (`verify_limit`). Altijd met `Retry-After` en `retryAfter`. |
 | 503 | De mail met de code kon niet worden verstuurd (niet bij `/api/auth/login`, zie hieronder). |
 
 ### Gedrag bij inloggen
 
-- Binnen `resend_after_seconds` na een eerdere code die nog bruikbaar is (niet gebruikt, niet verlopen, pogingen
-  niet op) stuurt een nieuwe login geen nieuwe code: het antwoord heeft `codeSent: false` (de eerdere code of een
-  backup-code werkt nog). Is de eerdere code niet meer bruikbaar, dan gaat er meteen een nieuwe. Hetzelfde bij het uurlimiet: de login geeft dan de
-  challenge met `codeSent: false`, geen 429. Ook als de mail niet weg kan (geen 503) of het account geen mailadres
-  heeft (geen 422) gaat de login door met `codeSent: false`: een backup-code werkt, en `/api/auth/2fa/resend` kan het
-  later opnieuw proberen. `codeSent` staat alleen bij de mailmethode.
+- Elke login stuurt een nieuwe code, ook vlak na een eerdere: `resend_after_seconds` geldt niet voor de login zelf
+  (`EmailTwoFactorCodeService::sendCodeAtOnce()`). De nieuwe code maakt de vorige onbruikbaar. `/api/auth/2fa/resend`
+  en `/api/profile/2fa/email/code` houden de wachttijd (`sendCode()`).
+- Het uurlimiet `max_per_hour` blijft gelden: is het bereikt, dan geeft de login de challenge met `codeSent: false`,
+  geen 429, en werkt alleen een backup-code (de vorige code bleef geldig als die nog bruikbaar was). Ook als de mail
+  niet weg kan (geen 503) of het account geen mailadres heeft (geen 422) gaat de login door met `codeSent: false`: een
+  backup-code werkt, en `/api/auth/2fa/resend` kan het later opnieuw proberen. `codeSent` staat alleen bij de
+  mailmethode.
 - De limieten worden gelezen en de nieuwe code opgeslagen in één transactie met een lock op de rij van het account
   (`users` of `super_admin_users`); gelijktijdige verzoeken komen dus niet samen langs de limieten. De mail gaat pas na
   de commit weg.
@@ -141,12 +179,14 @@ Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aa
 
 1. Na een geldig wachtwoord: `startAfterPassword($subject)` geeft een `TwoFactorLoginStep` (`COMPLETE`,
    `CODE_REQUIRED` of `SETUP_REQUIRED`).
-2. `completeWithCode($challenge, $code)` geeft het `TwoFactorSubject` terug, of `null`; geef dan het eigen token uit.
+2. `completeWithCode($challenge, $code, $ownerType)` geeft het `TwoFactorSubject` terug, of `null`; geef dan het eigen
+   token uit. Bij te veel pogingen gooit hij `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`): geef 429.
 3. Verder: `resendCode()`, `sendLoginCodeByMail()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`.
 
-Geef de methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,
-`confirmSetupWithChallenge`) als laatste argument het `TwoFactorOwnerType` mee dat de eigen login aanmeldt. Een
-challenge van een ander type wordt dan geweigerd vóór er iets gebeurt: er gaat geen code op en er wordt geen methode
+De methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,
+`confirmSetupWithChallenge`) vragen als laatste argument **verplicht** het `TwoFactorOwnerType` dat de eigen login
+aanmeldt; er is geen standaard die beide soorten accepteert. Een challenge van een ander type wordt geweigerd vóór er
+iets gebeurt: er gaat geen code op en er wordt geen methode
 bevestigd. De routes van `AuthController` geven `TwoFactorOwnerType::USER` mee; een challenge van een super-admin
 krijgt daar 401.
 

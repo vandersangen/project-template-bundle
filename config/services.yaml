@@ -99,7 +99,14 @@ services:
     VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService:
         arguments:
             $userTypes: '%project_template.two_factor.user_types%'
+            $methods: '%project_template.two_factor.methods%'
             $emailCode: '%project_template.two_factor.email_code%'
+
+    # The attempts at a second factor per account, counted in the application cache.
+    VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorAttemptLimiterService:
+        arguments:
+            $cache: '@cache.app'
+            $verifyLimit: '%project_template.two_factor.verify_limit%'
 
     # Auth-mail sender: default = render + send locally. A consuming project can
     # alias this interface to its own implementation (e.g. send via a central

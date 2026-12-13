@@ -8,15 +8,20 @@ alle consumers bij hun eerstvolgende `composer update`.
 - **Tweestapsverificatie: een code per mail, een modus per gebruikerstype en verplichte setup (`docs/two-factor.md`).**
   Naast een authenticator-app kan een gebruiker of super-admin een code per mail gebruiken. Per gebruikerstype staat
   2FA `off`, `optional` of `required` (config `project_template.two_factor`, standaard één type `default` met
-  `optional`); een resolver (`TwoFactorUserTypeResolverInterface`) zegt bij welk type een account hoort, een renderer
+  `optional`). Welke methodes ingesteld kunnen worden zegt `two_factor.methods` (standaard `totp` en `email`), per
+  gebruikerstype te vervangen met `user_types.<type>.methods`; een resolver (`TwoFactorUserTypeResolverInterface`) zegt bij welk type een account hoort, een renderer
   (`TwoFactorCodeMailRendererInterface`) maakt de mail. Nieuw: `MailService::sendNow()`, de routes
   `/api/auth/2fa/{resend,setup,setup/confirm}`, `/api/profile/2fa/email/{setup,enable,code}`, het commando
   `bundle:two-factor:reset <user|super-admin> <e-mailadres>` en `bundle:super-admin:change-email <huidig> <nieuw>`.
   De 2FA-gegevens staan in `two_factor_method_types` (uit master data, `cid` `totp`/`email`), `two_factor_user_settings`,
   `two_factor_backup_codes` en `two_factor_codes`.
   - **Breaking, lees dit vóór het updaten:**
-    - Nieuwe vereiste dependency: `symfony/clock` (`^7.4 || ^8.0`, in `composer.json`); die komt bij elke consumer mee
-      bij `composer update`.
+    - Nieuwe vereiste dependencies: `symfony/clock` (`^7.4 || ^8.0`) en `symfony/rate-limiter` (`7.4.*`), in
+      `composer.json`; die komen bij elke consumer mee bij `composer update`.
+    - **`POST /api/auth/2fa/verify` en `POST /api/profile/2fa/disable` kunnen `429` geven** (met `Retry-After` en
+      `{error, retryAfter}`): standaard na 5 pogingen per account in 5 minuten, ook met de goede code
+      (`two_factor.verify_limit: {limit, interval}`). Een frontend die daar alleen 400/401 verwacht, moet 429 tonen. De
+      tellingen staan in `cache.app`.
     - `User` heeft de acht TOTP-methodes niet meer: `isTotpEnabled`, `setTotpEnabled`, `getTotpSecret`,
       `setTotpSecret`, `getTotpPendingSecret`, `setTotpPendingSecret`, `getTotpBackupCodes`, `setTotpBackupCodes`. De
       kolommen `users.totp_*` zijn weg; de instelling staat in `two_factor_user_settings`
@@ -54,9 +59,17 @@ alle consumers bij hun eerstvolgende `composer update`.
     instellingen van super-admins, backup-codes en mailcodes gaan verloren.
   - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode, en instellen wordt geweigerd
     (403). Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit.
-  - Een login binnen `resend_after_seconds` na een eerdere code, na het uurlimiet, zonder mailadres of met een mail die
-    niet weg kan, stuurt geen nieuwe code maar geeft de challenge met `codeSent: false` (een backup-code of later
-    `resend` werkt nog). De wachttijd geldt alleen na een code die nog bruikbaar is; het uurlimiet telt elke code.
+  - Elke login met de mailmethode stuurt een nieuwe code, ook vlak na een eerdere (`resend_after_seconds` geldt niet
+    voor de login, wel voor `resend`); de nieuwe code maakt de vorige onbruikbaar. Na het uurlimiet `max_per_hour`,
+    zonder mailadres of met een mail die niet weg kan, gaat er geen code en geeft de login de challenge met
+    `codeSent: false` (een backup-code of later `resend` werkt nog).
+  - Instellen van een methode die het project of het gebruikerstype niet toestaat geeft 403; login en register bieden
+    alleen toegestane methodes aan. Een al bevestigde methode die niet meer is toegestaan blijft werken bij inloggen,
+    maar kan niet opnieuw ingesteld worden.
+  - `TwoFactorLoginService::completeWithCode()`, `resendCode()`, `startSetupWithChallenge()` en
+    `confirmSetupWithChallenge()` vragen het `TwoFactorOwnerType` verplicht; er is geen standaard meer die beide
+    soorten challenge accepteert. `completeWithCode()` (en `TwoFactorSetupService::verifySecondFactor()`/`disable()`)
+    gooien `TooManyTwoFactorAttemptsException` als de pogingen op zijn.
   - Een gebruikerstype dat de resolver geeft maar dat niet in de config staat blijft een 500
     (`UnknownTwoFactorUserTypeException`, een configfout), maar `register` maakt de gebruiker dan niet aan.
   - 2FA voor super-admins kan alleen via de services: de form-login `/super-admin/login` van de bundle dwingt de modus

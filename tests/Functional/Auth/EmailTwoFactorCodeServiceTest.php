@@ -266,6 +266,41 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $this->assertCount(1, $this->sentEmails);
     }
 
+    public function testACodeAtOnceSkipsTheWaitAndMakesThePreviousCodeUseless(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        $service->sendCode($user, TwoFactorPurpose::LOGIN);
+        $firstCode = $this->codeFromLastMail();
+        $this->clock->sleep(1);
+
+        $service->sendCodeAtOnce($user, TwoFactorPurpose::LOGIN);
+        $secondCode = $this->codeFromLastMail();
+
+        $this->assertCount(2, $this->sentEmails);
+
+        if ($firstCode !== $secondCode) {
+            $this->assertFalse($service->verifyCode($user, TwoFactorPurpose::LOGIN, $firstCode));
+        }
+
+        $this->assertTrue($service->verifyCode($user, TwoFactorPurpose::LOGIN, $secondCode));
+    }
+
+    public function testACodeAtOnceStillKeepsToTheHourlyLimit(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+
+        for ($code = 1; $code <= 5; $code++) {
+            $service->sendCodeAtOnce($user, TwoFactorPurpose::LOGIN);
+        }
+
+        $this->expectException(TooManyTwoFactorCodesException::class);
+
+        $service->sendCodeAtOnce($user, TwoFactorPurpose::LOGIN);
+    }
+
     public function testResendWithinIntervalIsAllowedOnceThePreviousCodeIsUsed(): void
     {
         $user = $this->createUser();
@@ -503,6 +538,7 @@ class EmailTwoFactorCodeServiceTest extends KernelTestCase
         $policyService = new TwoFactorPolicyService(
             $this->createMock(TwoFactorUserTypeResolverInterface::class),
             ['default' => ['mode' => 'optional']],
+            ['totp', 'email'],
             [
                 'length' => 6,
                 'valid_minutes' => 10,

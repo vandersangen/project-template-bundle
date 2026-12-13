@@ -9,6 +9,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use LogicException;
 use OTPHP\TOTP;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
@@ -17,6 +18,8 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer;
@@ -25,6 +28,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorBackupCodeReposi
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorMethodTypeRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Repository\TwoFactorUserSettingRepository;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\EmailTwoFactorCodeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorAttemptLimiterService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorBackupCodeService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService;
@@ -50,6 +54,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
     private MockClock $clock;
     private TotpService $totpService;
     private EmailTwoFactorCodeService $emailCodeService;
+    private TwoFactorAttemptLimiterService $attemptLimiterService;
 
     /**
      * @var list<Email>
@@ -76,6 +81,10 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->settingRepository = $container->get(TwoFactorUserSettingRepository::class);
         $this->codeRepository = $container->get(TwoFactorCodeRepository::class);
         $this->clock = new MockClock('2026-12-12 10:00:00');
+        $this->attemptLimiterService = new TwoFactorAttemptLimiterService(
+            new ArrayAdapter(),
+            ['limit' => 5, 'interval' => '5 minutes'],
+        );
 
         $credentialEncryptor = new CredentialEncryptor('two-factor-setup-test-secret');
         $this->totpService = new TotpService($credentialEncryptor);
@@ -203,6 +212,34 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         }
     }
 
+    public function testStartingAMethodThatIsNotAllowedThrowsAndStoresNothing(): void
+    {
+        $user = $this->createUser();
+
+        try {
+            $this->service('optional', ['totp'])->startSetup($user, TwoFactorMethodType::EMAIL);
+            $this->fail('Expected a TwoFactorMethodNotAllowedException.');
+        } catch (TwoFactorMethodNotAllowedException) {
+            $this->assertNull($this->settingRepository->findSettingOf($user));
+            $this->assertCount(0, $this->sentEmails);
+        }
+
+        $start = $this->service('optional', ['totp'])->startSetup($user, TwoFactorMethodType::TOTP);
+
+        $this->assertNotNull($start->secret);
+    }
+
+    public function testAConfirmedMethodThatIsNoLongerAllowedStillProvesTheSecondFactor(): void
+    {
+        $user = $this->createUser();
+        $secret = $this->enrollTotp($this->service(), $user)['secret'];
+        $service = $this->service('optional', ['email']);
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+
+        $this->assertTrue($service->verifySecondFactor($user, $setting, TOTP::createFromSecret($secret)->now()));
+    }
+
     public function testStartingAgainReplacesAnUnconfirmedMethod(): void
     {
         $user = $this->createUser();
@@ -249,6 +286,68 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             'SELECT COUNT(1) FROM two_factor_backup_codes WHERE two_factor_user_setting_id = ? AND used_at IS NULL',
             [$setting->getId()],
         ));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1]));
+    }
+
+    public function testAfterTheVerifyLimitEvenTheRightCodeIsRefusedUntilTheWaitIsOver(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->assertFalse($service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz'));
+        }
+
+        try {
+            $service->verifySecondFactor($user, $setting, $backupCodes[0]);
+            $this->fail('Expected a TooManyTwoFactorAttemptsException.');
+        } catch (TooManyTwoFactorAttemptsException $exception) {
+            $this->assertGreaterThan(0, $exception->retryAfterSeconds);
+        }
+
+        // The refused attempt did not use the backup code up.
+        $this->assertSame(8, (int) $this->connection->fetchOne(
+            'SELECT COUNT(1) FROM two_factor_backup_codes WHERE two_factor_user_setting_id = ? AND used_at IS NULL',
+            [$setting->getId()],
+        ));
+    }
+
+    public function testTheVerifyLimitCountsDisableToo(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->assertFalse($service->disable($user, '000000'));
+        }
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->disable($user, $backupCodes[0]);
+    }
+
+    public function testARightCodeStartsTheCountAgain(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $backupCodes = $this->enrollTotp($service, $user)['backupCodes'];
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+
+        for ($attempt = 1; $attempt <= 4; $attempt++) {
+            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz');
+        }
+
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0]));
+
+        for ($attempt = 1; $attempt <= 4; $attempt++) {
+            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz');
+        }
+
         $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1]));
     }
 
@@ -345,9 +444,10 @@ class TwoFactorSetupServiceTest extends KernelTestCase
     }
 
     /**
-     * @param string $mode The two-factor mode of the account's user type.
+     * @param string             $mode    The two-factor mode of the account's user type.
+     * @param array<int, string> $methods The methods the project allows.
      */
-    private function service(string $mode = 'optional'): TwoFactorSetupService
+    private function service(string $mode = 'optional', array $methods = ['totp', 'email']): TwoFactorSetupService
     {
         return new TwoFactorSetupService(
             $this->settingRepository,
@@ -356,16 +456,18 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             $this->totpService,
             $this->emailCodeService,
             $this->resetService(),
-            $this->policyService($mode),
+            $this->policyService($mode, $methods),
+            $this->attemptLimiterService,
             $this->entityManager,
             'Test Issuer',
         );
     }
 
     /**
-     * @param string $mode The two-factor mode of the one user type, `default`.
+     * @param string             $mode    The two-factor mode of the one user type, `default`.
+     * @param array<int, string> $methods The methods the project allows.
      */
-    private function policyService(string $mode): TwoFactorPolicyService
+    private function policyService(string $mode, array $methods = ['totp', 'email']): TwoFactorPolicyService
     {
         $userTypeResolver = $this->createStub(TwoFactorUserTypeResolverInterface::class);
         $userTypeResolver->method('resolveUserTypeOf')->willReturn('default');
@@ -373,6 +475,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         return new TwoFactorPolicyService(
             $userTypeResolver,
             ['default' => ['mode' => $mode]],
+            $methods,
             [
                 'length' => 6,
                 'valid_minutes' => 10,

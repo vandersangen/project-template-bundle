@@ -151,7 +151,7 @@ class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                     ->arrayNode('verify_limit')
-                        ->info('Attempts at a second factor per account: verify at login, disable, confirm an action.')
+                        ->info('Attempts at a second factor: per account and IP at login, else per account.')
                         ->addDefaultsIfNotSet()
                         ->children()
                             ->integerNode('limit')->defaultValue(5)->min(1)->end()

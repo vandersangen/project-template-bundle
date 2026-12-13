@@ -74,17 +74,28 @@ class AuthService
     /**
      * Completes a login with the challenge from login() and a TOTP code, a code by mail, or a one-time backup code.
      *
-     * @param string $challenge The login challenge.
-     * @param string $code      The code as typed.
+     * @param string      $challenge The login challenge.
+     * @param string      $code      The code as typed.
+     * @param string|null $clientIp  The IP of the client: the attempts count per user and address. Null counts them
+     *                               per user, so one address could lock the owner out; pass it.
      *
      * @return array{token: string, user: array<string, mixed>}|null The token payload, or null when the challenge
      *         or the code is invalid.
      *
-     * @throws TooManyTwoFactorAttemptsException When the user has no attempts left; the code is not checked.
+     * @throws TooManyTwoFactorAttemptsException When the user has no attempts left from this address; the code is not
+     *                                           checked.
      */
-    public function verifyTwoFactor(string $challenge, #[SensitiveParameter] string $code): ?array
-    {
-        $subject = $this->twoFactorLoginService->completeWithCode($challenge, $code, TwoFactorOwnerType::USER);
+    public function verifyTwoFactor(
+        string $challenge,
+        #[SensitiveParameter] string $code,
+        ?string $clientIp = null,
+    ): ?array {
+        $subject = $this->twoFactorLoginService->completeWithCode(
+            $challenge,
+            $code,
+            TwoFactorOwnerType::USER,
+            $clientIp,
+        );
 
         if (!$subject instanceof User) {
             return null;

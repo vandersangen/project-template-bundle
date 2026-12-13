@@ -73,7 +73,7 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
         self::assertSame(
             $superAdminUser,
-            $loginService->completeWithCode($challenge, $code, TwoFactorOwnerType::SUPER_ADMIN),
+            $loginService->completeWithCode($challenge, $code, TwoFactorOwnerType::SUPER_ADMIN, null),
         );
     }
 

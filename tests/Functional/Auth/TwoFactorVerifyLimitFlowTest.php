@@ -10,12 +10,14 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * At most 5 attempts at a second factor per account in 5 minutes (verify_limit), on /api/auth/2fa/verify and on
- * /api/profile/2fa/disable together; then a 429 with Retry-After, even for the right code.
+ * At most 5 attempts at a second factor in 5 minutes (verify_limit); then a 429 with Retry-After, even for the right
+ * code. On /api/auth/2fa/verify per account and client IP, on /api/profile/2fa/disable per account.
  */
 class TwoFactorVerifyLimitFlowTest extends WebTestCase
 {
     private const string PASSWORD = 'SecurePassword123!';
+    private const string ATTACKER_IP = '203.0.113.9';
+    private const string OWNER_IP = '198.51.100.4';
 
     private KernelBrowser $client;
 
@@ -64,7 +66,40 @@ class TwoFactorVerifyLimitFlowTest extends WebTestCase
         self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
     }
 
-    public function testDisableCountsAgainstTheSameLimit(): void
+    public function testWrongCodesFromOneAddressDoNotLockOutTheOwnerOnAnother(): void
+    {
+        $enrolled = $this->enrollTotp();
+        $challenge = $this->login($enrolled['email'])['challenge'];
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->json(
+                'POST',
+                '/api/auth/2fa/verify',
+                body: ['challenge' => $challenge, 'code' => 'zzzzz-zzzzz'],
+                clientIp: self::ATTACKER_IP,
+            );
+        }
+
+        $this->json(
+            'POST',
+            '/api/auth/2fa/verify',
+            body: ['challenge' => $challenge, 'code' => 'zzzzz-zzzzz'],
+            clientIp: self::ATTACKER_IP,
+        );
+        self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
+
+        $verified = $this->json(
+            'POST',
+            '/api/auth/2fa/verify',
+            body: ['challenge' => $this->login($enrolled['email'])['challenge'], 'code' => $enrolled['backupCodes'][0]],
+            clientIp: self::OWNER_IP,
+        );
+
+        self::assertResponseIsSuccessful();
+        self::assertArrayHasKey('token', $verified);
+    }
+
+    public function testWrongLoginCodesDoNotCountTowardsDisable(): void
     {
         $enrolled = $this->enrollTotp();
         $challenge = $this->login($enrolled['email'])['challenge'];
@@ -78,6 +113,26 @@ class TwoFactorVerifyLimitFlowTest extends WebTestCase
             '/api/profile/2fa/disable',
             body: ['code' => $enrolled['backupCodes'][0]],
             token: $enrolled['token'],
+        );
+
+        self::assertResponseIsSuccessful();
+    }
+
+    public function testDisableIsRefusedWithRetryAfterAfterFiveWrongCodes(): void
+    {
+        $enrolled = $this->enrollTotp();
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->json('POST', '/api/profile/2fa/disable', body: ['code' => 'zzzzz-zzzzz'], token: $enrolled['token']);
+            self::assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
+        }
+
+        $this->json(
+            'POST',
+            '/api/profile/2fa/disable',
+            body: ['code' => $enrolled['backupCodes'][0]],
+            token: $enrolled['token'],
+            clientIp: self::OWNER_IP,
         );
 
         self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
@@ -114,16 +169,26 @@ class TwoFactorVerifyLimitFlowTest extends WebTestCase
     }
 
     /**
-     * @param string                    $method The HTTP method.
-     * @param string                    $path   The path.
-     * @param array<string, mixed>|null $body   The JSON body.
-     * @param string|null               $token  The bearer token.
+     * @param string                    $method   The HTTP method.
+     * @param string                    $path     The path.
+     * @param array<string, mixed>|null $body     The JSON body.
+     * @param string|null               $token    The bearer token.
+     * @param string|null               $clientIp The IP the request comes from, or null for the default.
      *
      * @return array<string, mixed>
      */
-    private function json(string $method, string $path, ?array $body = null, ?string $token = null): array
-    {
+    private function json(
+        string $method,
+        string $path,
+        ?array $body = null,
+        ?string $token = null,
+        ?string $clientIp = null,
+    ): array {
         $server = ['CONTENT_TYPE' => 'application/json'];
+
+        if ($clientIp !== null) {
+            $server['REMOTE_ADDR'] = $clientIp;
+        }
 
         if ($token !== null) {
             $server['HTTP_AUTHORIZATION'] = sprintf('Bearer %s', $token);

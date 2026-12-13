@@ -98,15 +98,20 @@ readonly class TwoFactorLoginService
      * @param string             $code      The code as typed.
      * @param TwoFactorOwnerType $ownerType The owner type the caller signs in; a challenge of another type is refused
      *                                      before the code is checked, so no code is spent.
+     * @param string|null        $clientIp  The IP of the client (Request::getClientIp()): the attempts count per
+     *                                      account and address, so codes guessed from one address do not lock the
+     *                                      owner out on another. Null counts them per account.
      *
      * @return TwoFactorSubject|null The account that signed in, or null when the challenge or the code is invalid.
      *
-     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left; the code is not checked.
+     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left from this address; the code is
+     *                                           not checked.
      */
     public function completeWithCode(
         string $challenge,
         #[SensitiveParameter] string $code,
         TwoFactorOwnerType $ownerType,
+        ?string $clientIp,
     ): ?TwoFactorSubject {
         $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN, $ownerType);
 
@@ -120,7 +125,7 @@ readonly class TwoFactorLoginService
             return null;
         }
 
-        if (!$this->setupService->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::LOGIN)) {
+        if (!$this->setupService->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::LOGIN, $clientIp)) {
             return null;
         }
 

@@ -225,33 +225,36 @@ readonly class TwoFactorSetupService
      * A TOTP code is accepted once: its time step is claimed on the setting, and a code of that step or an earlier one
      * is refused afterwards (isUnusedTotpCode()).
      *
-     * Every call counts as an attempt of the account (verify_limit, TwoFactorAttemptLimiterService) before the code is
-     * looked at; a right code starts the count again.
+     * Every call counts as an attempt (verify_limit, TwoFactorAttemptLimiterService) before the code is looked at; a
+     * right code starts the count again. At a login the attempts count per account and client IP, so codes guessed
+     * from one address do not lock the owner out on another; for a signed-in account they count per account.
      *
      * @param TwoFactorSubject     $subject         The account.
      * @param TwoFactorUserSetting $setting         The confirmed setting of the account.
      * @param string               $code            The code as typed.
      * @param TwoFactorPurpose     $mailCodePurpose For the method by mail: the purpose the mailed code must have (login
      *                                              for a login and for disable, confirm_action for an action).
+     * @param string|null          $clientIp        At a login, the IP of the client; null for a signed-in account.
      *
      * @return bool Whether the code proves the second factor.
      *
-     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left; the code is not checked.
+     * @throws TooManyTwoFactorAttemptsException When there are no attempts left; the code is not checked.
      */
     public function verifySecondFactor(
         TwoFactorSubject $subject,
         TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
         TwoFactorPurpose $mailCodePurpose,
+        ?string $clientIp = null,
     ): bool {
-        $this->attemptLimiterService->claimAttemptOf($subject);
+        $this->attemptLimiterService->claimAttemptOf($subject, $clientIp);
 
         $isValid = $this->isShapedLikeMethodCode($setting, $code)
             ? $this->isValidMethodCode($subject, $setting, $code, $mailCodePurpose)
             : $this->backupCodeService->useBackupCode($setting, $code);
 
         if ($isValid) {
-            $this->attemptLimiterService->resetAttemptsOf($subject);
+            $this->attemptLimiterService->resetAttemptsOf($subject, $clientIp);
         }
 
         return $isValid;

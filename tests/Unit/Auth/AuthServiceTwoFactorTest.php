@@ -129,10 +129,11 @@ class AuthServiceTwoFactorTest extends TestCase
     public function testVerifiedCodeGivesAToken(): void
     {
         $this->loginService->method('completeWithCode')
-            ->with('login-challenge', '123456', TwoFactorOwnerType::USER)
+            ->with('login-challenge', '123456', TwoFactorOwnerType::USER, '203.0.113.9')
             ->willReturn($this->user);
 
-        $result = $this->authService($this->jwtManager('jwt-ok'))->verifyTwoFactor('login-challenge', '123456');
+        $result = $this->authService($this->jwtManager('jwt-ok'))
+            ->verifyTwoFactor('login-challenge', '123456', '203.0.113.9');
 
         $this->assertSame('jwt-ok', $result['token'] ?? null);
     }

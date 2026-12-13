@@ -79,6 +79,36 @@ class TwoFactorAttemptLimiterServiceTest extends TestCase
         $service->claimAttemptOf($this->subject(TwoFactorOwnerType::USER, 7));
     }
 
+    public function testALoginCountsPerAccountAndAddressSoAnotherAddressKeepsItsAttempts(): void
+    {
+        $service = $this->service(1);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 3);
+        $service->claimAttemptOf($subject, '203.0.113.9');
+
+        $service->claimAttemptOf($subject, '198.51.100.4');
+        $service->claimAttemptOf($subject);
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '203.0.113.9');
+    }
+
+    public function testAResetOfALoginForgetsOnlyTheAttemptsFromThatAddress(): void
+    {
+        $service = $this->service(1);
+        $subject = $this->subject(TwoFactorOwnerType::USER, 4);
+        $service->claimAttemptOf($subject, '203.0.113.9');
+        $service->claimAttemptOf($subject, '198.51.100.4');
+
+        $service->resetAttemptsOf($subject, '198.51.100.4');
+
+        $service->claimAttemptOf($subject, '198.51.100.4');
+
+        $this->expectException(TooManyTwoFactorAttemptsException::class);
+
+        $service->claimAttemptOf($subject, '203.0.113.9');
+    }
+
     public function testAResetStartsTheCountAgain(): void
     {
         $service = $this->service(1);

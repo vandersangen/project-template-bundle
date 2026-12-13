@@ -12,9 +12,13 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsEx
 use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 
 /**
- * Limits the attempts at a second factor per account (verify_limit: by default 5 in a sliding window of 5 minutes),
- * whichever route they come in through and whether they are a TOTP code, a code by mail or a backup code. Per account,
- * not per challenge: a new login gives a new challenge, but not new attempts.
+ * Limits the attempts at a second factor (verify_limit: by default 5 in a sliding window of 5 minutes), whether they
+ * are a TOTP code, a code by mail or a backup code. Not per challenge: a new login gives a new challenge, but not new
+ * attempts.
+ *
+ * A login (not signed in yet) counts per account and client IP: someone who knows the password and guesses codes from
+ * one address uses up the attempts of that address only, so the owner still signs in from another. A signed-in
+ * account (switching two-factor off, confirming an action) counts per account, with no address.
  */
 final readonly class TwoFactorAttemptLimiterService
 {
@@ -43,13 +47,15 @@ final readonly class TwoFactorAttemptLimiterService
     /**
      * Counts an attempt of the account, before its code is checked.
      *
-     * @param TwoFactorSubject $subject The account that tries a code.
+     * @param TwoFactorSubject $subject  The account that tries a code.
+     * @param string|null      $clientIp At a login, the IP of the client, so the attempts count per account and
+     *                                   address; null for a signed-in account, whose attempts count per account.
      *
-     * @throws TooManyTwoFactorAttemptsException When the account has no attempts left; the code must not be checked.
+     * @throws TooManyTwoFactorAttemptsException When there are no attempts left; the code must not be checked.
      */
-    public function claimAttemptOf(TwoFactorSubject $subject): void
+    public function claimAttemptOf(TwoFactorSubject $subject, ?string $clientIp = null): void
     {
-        $limit = $this->limiterOf($subject)->consume();
+        $limit = $this->limiterOf($subject, $clientIp)->consume();
 
         if ($limit->isAccepted()) {
             return;
@@ -61,23 +67,30 @@ final readonly class TwoFactorAttemptLimiterService
     }
 
     /**
-     * Forgets the attempts of the account, after a code proved its second factor.
+     * Forgets the attempts that claimAttemptOf() counted under the same account and address, after a code proved the
+     * second factor.
      *
-     * @param TwoFactorSubject $subject The account.
+     * @param TwoFactorSubject $subject  The account.
+     * @param string|null      $clientIp The IP of the client at a login, or null for a signed-in account.
      */
-    public function resetAttemptsOf(TwoFactorSubject $subject): void
+    public function resetAttemptsOf(TwoFactorSubject $subject, ?string $clientIp = null): void
     {
-        $this->limiterOf($subject)->reset();
+        $this->limiterOf($subject, $clientIp)->reset();
     }
 
     /**
-     * @param TwoFactorSubject $subject The account.
+     * @param TwoFactorSubject $subject  The account.
+     * @param string|null      $clientIp The IP of the client at a login, or null for a signed-in account.
      *
-     * @return LimiterInterface The limiter of the account, per owner type and id.
+     * @return LimiterInterface The limiter per owner type and id, and per address when one is given.
      */
-    private function limiterOf(TwoFactorSubject $subject): LimiterInterface
+    private function limiterOf(TwoFactorSubject $subject, ?string $clientIp): LimiterInterface
     {
         $key = sprintf('%s-%d', $subject->getTwoFactorOwnerType()->value, (int) $subject->getId());
+
+        if ($clientIp !== null && $clientIp !== '') {
+            $key = sprintf('%s-%s', $key, $clientIp);
+        }
 
         return $this->limiterFactory->create($key);
     }

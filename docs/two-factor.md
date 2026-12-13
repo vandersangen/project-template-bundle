@@ -52,7 +52,7 @@ project_template:
         user_types:                   # sleutel: a-z, daarna hoogstens 19 van a-z, 0-9, _
             default: { mode: optional }
             member: { mode: required, methods: [email] }   # methods: optioneel, in plaats van die hierboven
-        verify_limit:                 # pogingen op een tweede factor per account
+        verify_limit:                 # pogingen op een tweede factor (login: per account en IP)
             limit: 5
             interval: '5 minutes'
         email_code:
@@ -100,12 +100,20 @@ geeft een fout bij het bouwen van de container. Vragen: `TwoFactorPolicyService:
 
 ## Pogingen: `verify_limit`
 
-Elke poging op een tweede factor telt per account (`TwoFactorAttemptLimiterService`, symfony/rate-limiter, sliding
-window): een TOTP-code, een mailcode en een backup-code, op `/api/auth/2fa/verify`, `/api/profile/2fa/disable` en
-`/api/profile/2fa/confirm` samen. Standaard 5 per 5 minuten. Daarna geeft elke poging, ook met de goede
+Elke poging op een tweede factor telt (`TwoFactorAttemptLimiterService`, symfony/rate-limiter, sliding window): een
+TOTP-code, een mailcode en een backup-code. Standaard 5 per 5 minuten. Daarna geeft elke poging, ook met de goede
 code, `429` met `Retry-After` en `{error: 'Too many attempts, try again later', retryAfter}`; de code wordt dan niet
-bekeken en een backup-code gaat niet op. De telling is per account, niet per challenge: opnieuw inloggen geeft geen
-nieuwe pogingen. Een goede code zet de telling op nul. Een challenge die niet klopt telt niet (die is getekend).
+bekeken en een backup-code gaat niet op.
+
+- **Inloggen** (`/api/auth/2fa/verify`) telt per account **en IP-adres** van de client (`Request::getClientIp()`). Wie
+  het wachtwoord kent en codes raadt, gebruikt alleen de pogingen van zijn eigen adres op; de eigenaar logt vanaf een
+  ander adres gewoon in. Achter een proxy of load balancer moet het project `framework.trusted_proxies` instellen,
+  anders is elk verzoek het adres van de proxy en telt het weer per account.
+- **Ingelogd** (`/api/profile/2fa/disable` en `/api/profile/2fa/confirm`) telt per account, samen; de pogingen van een
+  login tellen daar niet mee.
+
+De telling is niet per challenge: opnieuw inloggen geeft geen nieuwe pogingen. Een goede code zet de telling (van dat
+adres, of van het ingelogde account) op nul. Een challenge die niet klopt telt niet (die is getekend).
 Bevestigen van het instellen (`setup/confirm`, `enable`) telt niet mee: de mailcode heeft daar zijn eigen
 `max_attempts`, en een TOTP-code raden bij het instellen levert niets op.
 
@@ -204,8 +212,10 @@ Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aa
 
 1. Na een geldig wachtwoord: `startAfterPassword($subject)` geeft een `TwoFactorLoginStep` (`COMPLETE`,
    `CODE_REQUIRED` of `SETUP_REQUIRED`).
-2. `completeWithCode($challenge, $code, $ownerType)` geeft het `TwoFactorSubject` terug, of `null`; geef dan het eigen
-   token uit. Bij te veel pogingen gooit hij `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`): geef 429.
+2. `completeWithCode($challenge, $code, $ownerType, $clientIp)` geeft het `TwoFactorSubject` terug, of `null`; geef
+   dan het eigen token uit. Geef als `$clientIp` `$request->getClientIp()` mee: de pogingen tellen dan per account en
+   adres (met `null` per account, en dan kan één adres de eigenaar buitensluiten). Bij te veel pogingen gooit hij
+   `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`): geef 429.
 3. Verder: `resendCode()`, `sendLoginCodeByMail()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`.
 
 De methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,

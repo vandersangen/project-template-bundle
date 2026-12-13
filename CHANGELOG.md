@@ -53,10 +53,12 @@ niet mee.
       `TwoFactorBackupCodeService` (`replaceBackupCodesOf()`, `useBackupCode()`).
     - **Pogingen begrensd: `POST /api/auth/2fa/verify` en `POST /api/profile/2fa/disable` kunnen `429` geven** (net als
       het nieuwe `POST /api/profile/2fa/confirm`), met `Retry-After` en `{error: 'Too many attempts, try again later',
-      retryAfter}`: standaard na 5 pogingen per account in 5 minuten, TOTP-, mail- en backup-codes samen, en dan ook
-      met de goede code (`two_factor.verify_limit`). Een frontend die daar alleen 400/401 verwacht, moet 429 tonen. Een
-      eigen login vangt `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`) af. De tellingen staan in
-      `cache.app`.
+      retryAfter}`: standaard na 5 pogingen in 5 minuten, TOTP-, mail- en backup-codes samen, en dan ook met de goede
+      code (`two_factor.verify_limit`). Bij inloggen telt dat per account en IP-adres, zodat een aanvaller met het
+      wachtwoord de eigenaar op een ander adres niet buitensluit (stel achter een proxy `framework.trusted_proxies`
+      in); ingelogd (`disable`, `confirm`) per account. `AuthService::verifyTwoFactor()` kreeg daarvoor een optioneel
+      derde argument `$clientIp`. Een frontend die daar alleen 400/401 verwacht, moet 429 tonen. Een eigen login vangt
+      `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`) af. De tellingen staan in `cache.app`.
     - **Een TOTP-code werkt één keer**, ook binnen zijn tijdvenster: de tijdstap van de laatst geaccepteerde code staat
       in `two_factor_user_settings.last_totp_step` en wordt met één voorwaardelijke `UPDATE` geclaimd; een code van
       die stap of een eerdere wordt daarna geweigerd (inloggen, `disable`, `confirm` en het bevestigen van het

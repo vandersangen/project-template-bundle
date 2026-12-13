@@ -67,7 +67,7 @@ class AuthController extends AbstractController
         }
 
         try {
-            $result = $this->authService->verifyTwoFactor($challenge, (string) $code);
+            $result = $this->authService->verifyTwoFactor($challenge, (string) $code, $request->getClientIp());
         } catch (TooManyTwoFactorAttemptsException $exception) {
             return $this->tooManyAttemptsResponse($exception);
         }

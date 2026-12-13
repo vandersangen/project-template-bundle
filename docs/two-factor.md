@@ -129,14 +129,14 @@ Alleen bij een inlogcode (`LOGIN`) staat in de standaardmail: "Was jij dit niet?
 geprobeerd in te loggen op je account." "Verander dan je wachtwoord" linkt naar `email_code.password_reset_url`, en
 voor een super-admin naar `email_code.super_admin_password_reset_url`. Zonder URL staat dezelfde zin er zonder link;
 een super-admin zonder eigen URL krijgt nooit de link voor gebruikers (die pagina werkt niet voor hem). De mail voor
-het instellen houdt het onderwerp "Je inlogcode", die voor een actie heet "Je bevestigingscode". De renderer wordt ook aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de
-`mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
+het instellen houdt het onderwerp "Je inlogcode", die voor een actie heet "Je bevestigingscode". De renderer wordt ook
+aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de `mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
 
 De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
 waard is. `sendNow()` verstuurt via de transports zelf (`mailer.transports`), niet via `MailerInterface`; ook een
 project dat `Symfony\Component\Mailer\Messenger\SendEmailMessage` naar een async transport routeert, zet de code dus
-niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503 (bij inloggen niet: zie hieronder). De code staat nergens leesbaar: niet
-in een log, niet in `mails`, niet in de queue. Een ongeldig adres slaat geen mail op (en geeft net als een transportfout
+niet in `messenger_messages`, en een mail die niet weg kan geeft meteen een 503 (bij inloggen niet: zie hieronder). De
+code staat nergens leesbaar: niet in een log, niet in `mails`, niet in de queue. Een ongeldig adres slaat geen mail op (en geeft net als een transportfout
 `TwoFactorCodeNotSentException`); elke andere fout bij het versturen zet de mail op `failed`, nooit blijft er een op
 `pending` staan.
 
@@ -159,9 +159,9 @@ Publiek (de consumer maakt ze open in de eigen `security.yaml`; zie `tests/App/c
 publiek zijn; anders blokkeert de firewall ze.
 
 Met JWT (`/api/profile/2fa/...`): `status`, `setup` en `enable` (TOTP), `email/setup` en `email/enable` (mail),
-`email/code`, `disable`, en `confirm/start` en `confirm` (een actie bevestigen, zie hieronder). Uitzetten vraagt een geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt
-de inlogcode die een ingelogde gebruiker met de mailmethode daarvoor nodig heeft. `status` geeft
-`{enabled, method}`.
+`email/code`, `disable`, en `confirm/start` en `confirm` (een actie bevestigen, zie hieronder). Uitzetten vraagt een
+geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt de inlogcode die een ingelogde gebruiker met de
+mailmethode daarvoor nodig heeft. `status` geeft `{enabled, method}`.
 
 Foutantwoorden:
 
@@ -211,8 +211,7 @@ Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aa
 De methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,
 `confirmSetupWithChallenge`) vragen als laatste argument **verplicht** het `TwoFactorOwnerType` dat de eigen login
 aanmeldt; er is geen standaard die beide soorten accepteert. Een challenge van een ander type wordt geweigerd vóór er
-iets gebeurt: er gaat geen code op en er wordt geen methode
-bevestigd. De routes van `AuthController` geven `TwoFactorOwnerType::USER` mee; een challenge van een super-admin
+iets gebeurt: er gaat geen code op en er wordt geen methode bevestigd. De routes van `AuthController` geven `TwoFactorOwnerType::USER` mee; een challenge van een super-admin
 krijgt daar 401.
 
 ## Super-admins
@@ -236,8 +235,8 @@ gebruiker die eerst bevestigen (`TwoFactorConfirmationService`, doel `TwoFactorP
 1. `POST /api/profile/2fa/confirm/start` `{action}`: bij de mailmethode gaat er een code met doel `confirm_action`
    (met de wachttijd en het uurlimiet van `email_code`); bij TOTP wordt niets verstuurd. Antwoord `{method}` (`totp`
    of `email`), zodat de frontend weet welke code hij vraagt.
-2. `POST /api/profile/2fa/confirm` `{action, code}`: een TOTP-code, de gemailde code of een ongebruikte backup-code
-   (die dan op is). Telt mee voor `verify_limit` (429). Antwoord `{confirmationToken}`.
+2. `POST /api/profile/2fa/confirm` `{action, code}`: een TOTP-code die nog niet gebruikt is (dus niet de code waarmee
+   net is ingelogd), de gemailde code of een ongebruikte backup-code (die dan op is). Telt mee voor `verify_limit` (429). Antwoord `{confirmationToken}`.
 3. De eigen route van het project krijgt het token mee en roept vlak voor de actie
    `TwoFactorConfirmationService::assertConfirmed($subject, $action, $token)` aan; die gooit
    `TwoFactorActionNotConfirmedException` (geef bijvoorbeeld 403) als het bewijs niet klopt.
@@ -278,8 +277,8 @@ Het commando `bundle:two-factor:reset` bestaat niet meer. Vanuit code: `TwoFacto
 - **Stopt eerst** als een super-admin een `username` heeft die geen geldig e-mailadres is: de melding noemt id en
   gebruikersnaam van elk. Er is dan nog niets gewijzigd. Zet elk om met
   `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>` en migreer opnieuw.
-- Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings`, `two_factor_backup_codes`,
-  `two_factor_codes` en `two_factor_used_confirmations`.
+- Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings` (met `last_totp_step`, zie Een
+  TOTP-code werkt één keer), `two_factor_backup_codes`, `two_factor_codes` en `two_factor_used_confirmations`.
 - Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-instelling mee naar
   `two_factor_user_settings` (zelfde versleutelde secret).
 - Hun backup-codes gaan **niet** mee: dat waren bcrypt-hashes, die niet naar een keyed hash om te zetten zijn. Ze
@@ -289,5 +288,5 @@ Het commando `bundle:two-factor:reset` bestaat niet meer. Vanuit code: `TwoFacto
 - Daarna verdwijnen de `users.totp_*`-kolommen, en wordt `super_admin_users.username` hernoemd naar `email` (de unieke
   index heet dan `uniq_super_admin_users_email`).
 - `down()` zet de kolommen terug en kopieert alleen bevestigde TOTP van gebruikers, zonder backup-codes; mailmethoden,
-  instellingen van super-admins, alle backup-codes en alle mailcodes gaan verloren. `email` heet weer `username` en
+  instellingen van super-admins, alle backup-codes, alle mailcodes en de gebruikte bevestigingen gaan verloren. `email` heet weer `username` en
   houdt het adres.

@@ -13,7 +13,8 @@ use Doctrine\Migrations\AbstractMigration;
  *
  * - two_factor_method_types holds the kinds of method (`totp`, `email`); this migration inserts both, and the master
  *   data of the Auth module keeps them up to date.
- * - two_factor_user_settings holds the one setting of a user or a super admin, confirmed or still being set up.
+ * - two_factor_user_settings holds the one setting of a user or a super admin, confirmed or still being set up, with
+ *   the time step of the last TOTP code accepted (last_totp_step), so a code is not accepted twice.
  * - two_factor_backup_codes holds the backup codes of a setting, one row per code, as keyed hashes.
  * - two_factor_codes holds the codes sent by mail, as keyed hashes.
  * - two_factor_used_confirmations holds the nonces of accepted proofs of a confirmed action, until they expire.
@@ -59,6 +60,7 @@ final class Version20261211090000 extends AbstractMigration
             super_admin_user_id INT DEFAULT NULL,
             method_type_id INT NOT NULL,
             totp_secret VARCHAR(255) DEFAULT NULL,
+            last_totp_step INT DEFAULT NULL,
             confirmed_at DATETIME DEFAULT NULL,
             created_at DATETIME NOT NULL,
             UNIQUE INDEX uniq_two_factor_user_settings_user (user_id),

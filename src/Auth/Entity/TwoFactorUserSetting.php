@@ -50,6 +50,15 @@ class TwoFactorUserSetting
     #[ORM\Column(name: 'totp_secret', length: 255, nullable: true)]
     private ?string $totpSecret = null;
 
+    /**
+     * The time step of the last TOTP code accepted, so it and the codes before it are not accepted again. Written only
+     * by TwoFactorUserSettingRepository::claimTotpTimeStepOnce() in one conditional UPDATE, never through the entity:
+     * the value in memory may be older than the stored one and is never read, and it is never changed, so a flush does
+     * not write it back.
+     */
+    #[ORM\Column(name: 'last_totp_step', nullable: true)]
+    private ?int $lastTotpStep = null;
+
     #[ORM\Column(name: 'confirmed_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?DateTimeImmutable $confirmedAt = null;
 

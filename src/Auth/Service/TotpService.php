@@ -6,6 +6,8 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use OTPHP\TOTP;
 use SensitiveParameter;
+use Symfony\Component\Clock\ClockInterface;
+use Symfony\Component\Clock\NativeClock;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
 
 /**
@@ -14,6 +16,10 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  * Secrets are handled in plaintext here but are always stored encrypted at
  * rest via {@see CredentialEncryptor} (encryptSecret/decryptSecret). Backup
  * codes are made and checked by TwoFactorBackupCodeService.
+ *
+ * A code is accepted once: findTimeStepOfCode() gives the time step of the code, and the caller claims that step on the
+ * setting (TwoFactorUserSettingRepository::claimTotpTimeStepOnce()), so a code, or one of an earlier step, does not
+ * work a second time.
  */
 class TotpService
 {
@@ -24,8 +30,13 @@ class TotpService
     // otphp's default (64 bytes) produces a needlessly dense code.
     private const int SECRET_BYTES = 20;
 
+    /**
+     * @param CredentialEncryptor $encryptor Encrypts the secret at rest.
+     * @param ClockInterface      $clock     The current time; the system clock unless a test gives another.
+     */
     public function __construct(
         private readonly CredentialEncryptor $encryptor,
+        private readonly ClockInterface $clock = new NativeClock(),
     ) {
     }
 
@@ -50,26 +61,50 @@ class TotpService
     }
 
     /**
-     * Verify a 6-digit code against the secret, tolerating one period (±30s) of
-     * clock drift so a code entered right on a boundary still validates.
+     * Verify a 6-digit code against the secret, tolerating one period (±30s) of clock drift so a code entered right on
+     * a boundary still validates.
+     *
+     * This does not stop a code from being used twice; a login or a confirmation uses findTimeStepOfCode() and claims
+     * the step on the setting.
+     *
+     * @param string $secret The plain secret.
+     * @param string $code   The code as typed.
+     *
+     * @return bool Whether the code belongs to the current period or the one before or after it.
      */
     public function verifyCode(string $secret, #[SensitiveParameter] string $code): bool
     {
+        return $this->findTimeStepOfCode($secret, $code) !== null;
+    }
+
+    /**
+     * Finds the time step a code belongs to, tolerating one period (±30s) of clock drift.
+     *
+     * @param string $secret The plain secret.
+     * @param string $code   The code as typed.
+     *
+     * @return int|null The time step (periods since the epoch of the code) of the current period, the one before or the
+     *                  one after it whose code this is, or null when it is none of them.
+     */
+    public function findTimeStepOfCode(string $secret, #[SensitiveParameter] string $code): ?int
+    {
         $code = $this->normalize($code);
+
         if ($code === '') {
-            return false;
+            return null;
         }
 
         $totp = TOTP::createFromSecret($secret);
         $period = $totp->getPeriod();
+        $now = $this->clock->now()->getTimestamp();
 
         foreach ([0, -$period, $period] as $offset) {
-            if ($totp->verify($code, time() + $offset)) {
-                return true;
+            if ($totp->verify($code, $now + $offset)) {
+                return intdiv($now + $offset - $totp->getEpoch(), $period);
             }
         }
 
-        return false;
+        return null;
     }
 
     /**

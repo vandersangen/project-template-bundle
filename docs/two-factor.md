@@ -6,7 +6,7 @@ code per mail.
 | Tabel | Entity | Inhoud |
 |-------|--------|--------|
 | `two_factor_method_types` | `TwoFactorMethodType` | De soorten methode: `cid` `totp` en `email`, met een `name`. |
-| `two_factor_user_settings` | `TwoFactorUserSetting` | De instelling van een account (bevestigd of nog in opzet): welke methode (FK naar `two_factor_method_types`) en bij TOTP het versleutelde secret. |
+| `two_factor_user_settings` | `TwoFactorUserSetting` | De instelling van een account (bevestigd of nog in opzet): welke methode (FK naar `two_factor_method_types`), bij TOTP het versleutelde secret en de tijdstap van de laatst geaccepteerde TOTP-code (`last_totp_step`). |
 | `two_factor_backup_codes` | `TwoFactorBackupCode` | De backup-codes van een instelling, één rij per code (`code_hash`, `used_at`). Weg met de instelling (`ON DELETE CASCADE`). |
 | `two_factor_codes` | `TwoFactorCode` | De verstuurde mailcodes, als gehashte waarden. |
 | `two_factor_used_confirmations` | `TwoFactorUsedConfirmation` | De nonces van geaccepteerde bewijzen van een bevestigde actie, tot ze verlopen (zie Een actie bevestigen). |
@@ -26,6 +26,19 @@ geen bcrypt. Een code controleren is één query op de hash; verbruiken is
 gelijktijdige verzoeken met dezelfde code slaagt er maar één. Er wordt geen entity geladen of gewijzigd, zodat een latere
 flush niets terugschrijft. Hoofdletters, spaties en streepjes in de invoer tellen niet. Nieuwe codes maken
 (`TwoFactorBackupCodeService::replaceBackupCodesOf()`) vervangt alle codes, gebruikt of niet.
+
+### Een TOTP-code werkt één keer
+
+Een TOTP-code wordt maar één keer geaccepteerd, ook binnen zijn tijdvenster: bij inloggen, `disable`, `confirm` en het
+bevestigen van het instellen (`enable`, `setup/confirm`). `TotpService::findTimeStepOfCode()` geeft de tijdstap van de
+code (de huidige periode van 30 s, of de periode ervoor of erna); daarna claimt
+`TwoFactorUserSettingRepository::claimTotpTimeStepOnce()` die stap met
+`UPDATE two_factor_user_settings SET last_totp_step = :step WHERE id = :id AND (last_totp_step IS NULL OR
+last_totp_step < :step)`. 0 rijen is ongeldig: de code, of een van een eerdere stap, is al gebruikt, en van
+gelijktijdige verzoeken met dezelfde code slaagt er maar één. Zo werkt de code waarmee iemand net inlogde niet ook voor
+`disable` of `confirm`; wie meteen daarna nog een code nodig heeft, wacht op de volgende code in de app. Net als bij de
+backup-codes wordt de entity niet gewijzigd, zodat een latere flush niets terugschrijft. `TotpService::verifyCode()`
+bestaat nog, maar houdt geen gebruik bij.
 
 ## Modus per gebruikerstype
 
@@ -178,6 +191,8 @@ Foutantwoorden:
   de commit weg.
 - Een backup-code wordt verbruikt met een voorwaardelijke `UPDATE … WHERE used_at IS NULL` (zie Backup-codes); van
   gelijktijdige verzoeken met dezelfde backup-code slaagt er dus maar één.
+- Een TOTP-code werkt één keer (zie Een TOTP-code werkt één keer): de code die het instellen bevestigde, logt niet in,
+  en de code die inlogde, zet 2FA niet uit en bevestigt geen actie.
 - Een backup-code wordt onderscheiden van een methodecode op vorm: precies `length` cijfers is een methodecode, al het
   andere een backup-code. Daarom is `length` hoogstens 9: een backup-code is 10 hexadecimale tekens en kan uit tien
   cijfers bestaan.

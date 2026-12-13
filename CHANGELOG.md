@@ -69,6 +69,11 @@ alle consumers bij hun eerstvolgende `composer update`.
     voor de login, wel voor `resend`); de nieuwe code maakt de vorige onbruikbaar. Na het uurlimiet `max_per_hour`,
     zonder mailadres of met een mail die niet weg kan, gaat er geen code en geeft de login de challenge met
     `codeSent: false` (een backup-code of later `resend` werkt nog).
+  - Een TOTP-code werkt één keer, ook binnen zijn tijdvenster: de tijdstap van de laatst geaccepteerde code staat in
+    `two_factor_user_settings.last_totp_step` en wordt met één voorwaardelijke `UPDATE` geclaimd, dus een code van die
+    stap of een eerdere wordt geweigerd (inloggen, `disable`, `confirm` en het bevestigen van het instellen). Voorheen
+    werkte de code waarmee iemand inlogde ook voor `disable`. Nieuw: `TotpService::findTimeStepOfCode()` en
+    `TwoFactorUserSettingRepository::claimTotpTimeStepOnce()`; `TotpService` kreeg een optionele `ClockInterface`.
   - Instellen van een methode die het project of het gebruikerstype niet toestaat geeft 403; login en register bieden
     alleen toegestane methodes aan. Een al bevestigde methode die niet meer is toegestaan blijft werken bij inloggen,
     maar kan niet opnieuw ingesteld worden.

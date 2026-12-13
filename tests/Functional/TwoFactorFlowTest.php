@@ -45,7 +45,7 @@ class TwoFactorFlowTest extends WebTestCase
         // Verifying with a fresh TOTP code yields the real token.
         $verify = $this->json('POST', '/api/auth/2fa/verify', body: [
             'challenge' => $login['challenge'],
-            'code' => TOTP::createFromSecret($enrolled['secret'])->now(),
+            'code' => $this->nextTotpCodeOf($enrolled['secret']),
         ]);
         self::assertResponseIsSuccessful();
         self::assertArrayHasKey('token', $verify);
@@ -103,7 +103,7 @@ class TwoFactorFlowTest extends WebTestCase
         $enrolled = $this->enroll();
 
         $this->json('POST', '/api/profile/2fa/disable', body: [
-            'code' => TOTP::createFromSecret($enrolled['secret'])->now(),
+            'code' => $this->nextTotpCodeOf($enrolled['secret']),
         ], token: $enrolled['token']);
         self::assertResponseIsSuccessful();
 
@@ -113,6 +113,29 @@ class TwoFactorFlowTest extends WebTestCase
         ]);
         self::assertArrayHasKey('token', $login);
         self::assertArrayNotHasKey('twoFactorRequired', $login);
+    }
+
+    public function testATotpCodeIsAcceptedOnlyOnce(): void
+    {
+        $enrolled = $this->enroll();
+
+        // The code that switched two-factor on does not sign in.
+        $this->json('POST', '/api/auth/2fa/verify', body: [
+            'challenge' => $this->challengeFor($enrolled['email']),
+            'code' => $enrolled['enableCode'],
+        ]);
+        self::assertResponseStatusCodeSame(Response::HTTP_UNAUTHORIZED);
+
+        $loginCode = $this->nextTotpCodeOf($enrolled['secret']);
+        $verify = $this->json('POST', '/api/auth/2fa/verify', body: [
+            'challenge' => $this->challengeFor($enrolled['email']),
+            'code' => $loginCode,
+        ]);
+        self::assertArrayHasKey('token', $verify);
+
+        // The code that just signed in does not switch two-factor off.
+        $this->json('POST', '/api/profile/2fa/disable', body: ['code' => $loginCode], token: $enrolled['token']);
+        self::assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -135,7 +158,7 @@ class TwoFactorFlowTest extends WebTestCase
     }
 
     /**
-     * @return array{email: string, token: string, secret: string, backupCodes: list<string>}
+     * @return array{email: string, token: string, secret: string, enableCode: string, backupCodes: list<string>}
      */
     private function enroll(): array
     {
@@ -143,16 +166,27 @@ class TwoFactorFlowTest extends WebTestCase
 
         $secret = $this->json('POST', '/api/profile/2fa/setup', token: $token)['secret'];
 
-        $enable = $this->json('POST', '/api/profile/2fa/enable', body: [
-            'code' => TOTP::createFromSecret($secret)->now(),
-        ], token: $token);
+        $enableCode = TOTP::createFromSecret($secret)->now();
+        $enable = $this->json('POST', '/api/profile/2fa/enable', body: ['code' => $enableCode], token: $token);
 
         return [
             'email' => $email,
             'token' => $token,
             'secret' => $secret,
+            'enableCode' => $enableCode,
             'backupCodes' => $enable['backupCodes'],
         ];
+    }
+
+    /**
+     * A code of the next time step: still accepted (one period of drift), and later than the step of a code of now
+     * that was used before, also when the clock moved on to the next step in between.
+     */
+    private function nextTotpCodeOf(string $secret): string
+    {
+        $totp = TOTP::createFromSecret($secret);
+
+        return $totp->at(time() + $totp->getPeriod());
     }
 
     private function challengeFor(string $email): string

@@ -37,7 +37,7 @@ class TwoFactorConfirmActionFlowTest extends WebTestCase
 
         $confirmed = $this->json('POST', '/api/profile/2fa/confirm', [
             'action' => self::ACTION,
-            'code' => TOTP::createFromSecret($enrolled['secret'])->now(),
+            'code' => $this->nextTotpCodeOf($enrolled['secret']),
         ], $enrolled['token']);
         self::assertResponseIsSuccessful();
         self::assertIsString($confirmed['confirmationToken']);
@@ -125,12 +125,25 @@ class TwoFactorConfirmActionFlowTest extends WebTestCase
 
         $refused = $this->json('POST', '/api/profile/2fa/confirm', [
             'action' => self::ACTION,
-            'code' => TOTP::createFromSecret($enrolled['secret'])->now(),
+            'code' => $this->nextTotpCodeOf($enrolled['secret']),
         ], $enrolled['token']);
 
         self::assertResponseStatusCodeSame(Response::HTTP_TOO_MANY_REQUESTS);
         self::assertSame('Too many attempts, try again later', $refused['error']);
         self::assertSame((string) $refused['retryAfter'], $this->client->getResponse()->headers->get('Retry-After'));
+    }
+
+    public function testTheTotpCodeThatSwitchedTwoFactorOnDoesNotConfirmAnAction(): void
+    {
+        $enrolled = $this->enrollTotp();
+
+        $refused = $this->json('POST', '/api/profile/2fa/confirm', [
+            'action' => self::ACTION,
+            'code' => $enrolled['enableCode'],
+        ], $enrolled['token']);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
+        self::assertArrayNotHasKey('confirmationToken', $refused);
     }
 
     public function testACallerWhoIsNotSignedInIsRefused(): void
@@ -157,18 +170,28 @@ class TwoFactorConfirmActionFlowTest extends WebTestCase
     }
 
     /**
-     * @return array{email: string, token: string, secret: string}
+     * @return array{email: string, token: string, secret: string, enableCode: string}
      */
     private function enrollTotp(): array
     {
         ['email' => $email, 'token' => $token] = $this->register();
         $setup = $this->json('POST', '/api/profile/2fa/setup', null, $token);
-        $this->json('POST', '/api/profile/2fa/enable', [
-            'code' => TOTP::createFromSecret($setup['secret'])->now(),
-        ], $token);
+        $enableCode = TOTP::createFromSecret($setup['secret'])->now();
+        $this->json('POST', '/api/profile/2fa/enable', ['code' => $enableCode], $token);
         self::assertResponseIsSuccessful();
 
-        return ['email' => $email, 'token' => $token, 'secret' => $setup['secret']];
+        return ['email' => $email, 'token' => $token, 'secret' => $setup['secret'], 'enableCode' => $enableCode];
+    }
+
+    /**
+     * A code of the next time step: still accepted (one period of drift), and later than the step of the code that
+     * switched two-factor on, also when the clock moved on to the next step in between.
+     */
+    private function nextTotpCodeOf(string $secret): string
+    {
+        $totp = TOTP::createFromSecret($secret);
+
+        return $totp->at(time() + $totp->getPeriod());
     }
 
     private function enrollEmail(): string

@@ -222,6 +222,9 @@ readonly class TwoFactorSetupService
      * Which of the two is decided by the shape of the input: exactly as many digits as a code of the method has is a
      * code of the method, anything else a backup code. So a backup code never costs an attempt on a code by mail.
      *
+     * A TOTP code is accepted once: its time step is claimed on the setting, and a code of that step or an earlier one
+     * is refused afterwards (isUnusedTotpCode()).
+     *
      * Every call counts as an attempt of the account (verify_limit, TwoFactorAttemptLimiterService) before the code is
      * looked at; a right code starts the count again.
      *
@@ -311,13 +314,11 @@ readonly class TwoFactorSetupService
             return $this->emailCodeService->verifyCode($subject, TwoFactorPurpose::SETUP, $code);
         }
 
-        $encryptedSecret = $setting->getTotpSecret();
-
-        if ($encryptedSecret === null) {
+        if ($setting->getTotpSecret() === null) {
             throw new TwoFactorSetupNotStartedException();
         }
 
-        return $this->totpService->verifyCode($this->totpService->decryptSecret($encryptedSecret), $code);
+        return $this->isUnusedTotpCode($setting, $code);
     }
 
     /**
@@ -338,12 +339,32 @@ readonly class TwoFactorSetupService
             return $this->emailCodeService->verifyCode($subject, $mailCodePurpose, $code);
         }
 
+        return $this->isUnusedTotpCode($setting, $code);
+    }
+
+    /**
+     * Checks a TOTP code and claims its time step on the setting, so the code, and every code of an earlier step, is
+     * not accepted again: not for a login, a disable, a confirmation or a setup.
+     *
+     * @param TwoFactorUserSetting $setting The setting with the TOTP secret.
+     * @param string               $code    The code as typed.
+     *
+     * @return bool Whether the code is valid and its time step is later than that of the last code accepted.
+     */
+    private function isUnusedTotpCode(TwoFactorUserSetting $setting, #[SensitiveParameter] string $code): bool
+    {
         $encryptedSecret = $setting->getTotpSecret();
 
         if ($encryptedSecret === null) {
             return false;
         }
 
-        return $this->totpService->verifyCode($this->totpService->decryptSecret($encryptedSecret), $code);
+        $timeStep = $this->totpService->findTimeStepOfCode($this->totpService->decryptSecret($encryptedSecret), $code);
+
+        if ($timeStep === null) {
+            return false;
+        }
+
+        return $this->settingRepository->claimTotpTimeStepOnce($setting, $timeStep);
     }
 }

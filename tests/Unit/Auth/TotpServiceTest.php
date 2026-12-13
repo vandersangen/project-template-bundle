@@ -6,6 +6,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
 use OTPHP\TOTP;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
 
@@ -56,6 +57,22 @@ class TotpServiceTest extends TestCase
         $previousCode = $totp->at(time() - $totp->getPeriod());
 
         $this->assertTrue($service->verifyCode($secret, $previousCode));
+    }
+
+    public function testFindTimeStepOfCodeGivesTheStepOfTheCurrentPreviousOrNextPeriod(): void
+    {
+        $clock = new MockClock('2026-12-13 10:00:10');
+        $service = new TotpService(new CredentialEncryptor('test-secret'), $clock);
+        $secret = $service->generateSecret();
+        $totp = TOTP::createFromSecret($secret);
+        $now = $clock->now()->getTimestamp();
+        $currentStep = intdiv($now, 30);
+
+        $this->assertSame($currentStep, $service->findTimeStepOfCode($secret, $totp->at($now)));
+        $this->assertSame($currentStep - 1, $service->findTimeStepOfCode($secret, $totp->at($now - 30)));
+        $this->assertSame($currentStep + 1, $service->findTimeStepOfCode($secret, $totp->at($now + 30)));
+        $this->assertNull($service->findTimeStepOfCode($secret, $totp->at($now - 60)));
+        $this->assertNull($service->findTimeStepOfCode($secret, ''));
     }
 
     public function testVerifyRejectsWrongCode(): void

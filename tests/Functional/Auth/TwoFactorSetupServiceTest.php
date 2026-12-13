@@ -87,7 +87,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         );
 
         $credentialEncryptor = new CredentialEncryptor('two-factor-setup-test-secret');
-        $this->totpService = new TotpService($credentialEncryptor);
+        $this->totpService = new TotpService($credentialEncryptor, $this->clock);
         $this->backupCodeService = new TwoFactorBackupCodeService(
             $container->get(TwoFactorBackupCodeRepository::class),
             $credentialEncryptor,
@@ -122,7 +122,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertStringContainsString('Test%20Issuer', (string) $start->otpauthUri);
         $this->assertNull($service->findConfirmedSettingOf($user));
 
-        $backupCodes = $service->confirmSetup($user, TOTP::createFromSecret($start->secret)->now());
+        $backupCodes = $service->confirmSetup($user, $this->totpCodeOf((string) $start->secret));
 
         $this->assertCount(8, $backupCodes);
         $setting = $service->findConfirmedSettingOf($user);
@@ -236,11 +236,12 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $service = $this->service('optional', ['email']);
         $setting = $service->findConfirmedSettingOf($user);
         $this->assertNotNull($setting);
+        $this->clock->sleep(30);
 
         $this->assertTrue($service->verifySecondFactor(
             $user,
             $setting,
-            TOTP::createFromSecret($secret)->now(),
+            $this->totpCodeOf($secret),
             TwoFactorPurpose::LOGIN,
         ));
     }
@@ -292,6 +293,84 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             [$setting->getId()],
         ));
         $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1], TwoFactorPurpose::LOGIN));
+    }
+
+    public function testATotpCodeWorksOnceAndLeavesNoChangeForALaterFlush(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $secret = $this->enrollTotp($service, $user)['secret'];
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+        $this->clock->sleep(30);
+        $code = $this->totpCodeOf($secret);
+
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $code, TwoFactorPurpose::LOGIN));
+        $this->assertFalse($service->verifySecondFactor($user, $setting, $code, TwoFactorPurpose::LOGIN));
+
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+        $unitOfWork->computeChangeSets();
+        $this->assertSame([], $unitOfWork->getEntityChangeSet($setting));
+
+        $this->clock->sleep(30);
+
+        $this->assertTrue($service->verifySecondFactor(
+            $user,
+            $setting,
+            $this->totpCodeOf($secret),
+            TwoFactorPurpose::LOGIN,
+        ));
+    }
+
+    public function testATotpCodeOfAnEarlierTimeStepIsRefusedOnceALaterOneWasUsed(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $secret = $this->enrollTotp($service, $user)['secret'];
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+        $this->clock->sleep(60);
+        $previousCode = $this->totpCodeOf($secret, -30);
+
+        $this->assertTrue($service->verifySecondFactor(
+            $user,
+            $setting,
+            $this->totpCodeOf($secret),
+            TwoFactorPurpose::LOGIN,
+        ));
+
+        // Still within the drift of one period, but its time step is before the one just used.
+        $this->assertFalse($service->verifySecondFactor($user, $setting, $previousCode, TwoFactorPurpose::LOGIN));
+    }
+
+    public function testTheTotpCodeThatConfirmedTheSetupDoesNotSwitchItOff(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $secret = (string) $service->startSetup($user, TwoFactorMethodType::TOTP)->secret;
+        $code = $this->totpCodeOf($secret);
+        $service->confirmSetup($user, $code);
+
+        $this->assertFalse($service->disable($user, $code));
+        $this->assertNotNull($service->findConfirmedSettingOf($user));
+    }
+
+    public function testOfTwoClaimsOfTheSameTimeStepOnlyTheFirstSucceeds(): void
+    {
+        $user = $this->createUser();
+        $service = $this->service();
+        $this->enrollTotp($service, $user);
+        $setting = $service->findConfirmedSettingOf($user);
+        $this->assertNotNull($setting);
+        $timeStep = intdiv($this->clock->now()->getTimestamp(), 30) + 1;
+
+        $this->assertTrue($this->settingRepository->claimTotpTimeStepOnce($setting, $timeStep));
+        $this->assertFalse($this->settingRepository->claimTotpTimeStepOnce($setting, $timeStep));
+        $this->assertFalse($this->settingRepository->claimTotpTimeStepOnce($setting, $timeStep - 1));
+        $this->assertSame($timeStep, (int) $this->connection->fetchOne(
+            'SELECT last_totp_step FROM two_factor_user_settings WHERE id = ?',
+            [$setting->getId()],
+        ));
     }
 
     public function testAfterTheVerifyLimitEvenTheRightCodeIsRefusedUntilTheWaitIsOver(): void
@@ -361,8 +440,9 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $user = $this->createUser();
         $service = $this->service();
         $secret = $this->enrollTotp($service, $user)['secret'];
+        $this->clock->sleep(30);
 
-        $this->assertTrue($service->disable($user, TOTP::createFromSecret($secret)->now()));
+        $this->assertTrue($service->disable($user, $this->totpCodeOf($secret)));
         $this->assertNull($this->settingRepository->findSettingOf($user));
     }
 
@@ -403,7 +483,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $service = $this->service();
         $start = $service->startSetup($user, TwoFactorMethodType::TOTP);
 
-        $this->assertFalse($service->disable($user, TOTP::createFromSecret((string) $start->secret)->now()));
+        $this->assertFalse($service->disable($user, $this->totpCodeOf((string) $start->secret)));
     }
 
     public function testResetRemovesMethodAndCodes(): void
@@ -443,7 +523,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
     private function enrollTotp(TwoFactorSetupService $service, User $user): array
     {
         $secret = (string) $service->startSetup($user, TwoFactorMethodType::TOTP)->secret;
-        $backupCodes = $service->confirmSetup($user, TOTP::createFromSecret($secret)->now());
+        $backupCodes = $service->confirmSetup($user, $this->totpCodeOf($secret));
 
         return ['secret' => $secret, 'backupCodes' => $backupCodes];
     }
@@ -528,6 +608,17 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             $this->clock,
             $this->entityManager,
         );
+    }
+
+    /**
+     * @param string $secret        The TOTP secret.
+     * @param int    $offsetSeconds Seconds from the time of the mock clock.
+     *
+     * @return string The TOTP code at the time of the mock clock plus the offset.
+     */
+    private function totpCodeOf(string $secret, int $offsetSeconds = 0): string
+    {
+        return TOTP::createFromSecret($secret)->at($this->clock->now()->getTimestamp() + $offsetSeconds);
     }
 
     private function codeFromLastMail(): string

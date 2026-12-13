@@ -16,6 +16,7 @@ use Doctrine\Migrations\AbstractMigration;
  * - two_factor_user_settings holds the one setting of a user or a super admin, confirmed or still being set up.
  * - two_factor_backup_codes holds the backup codes of a setting, one row per code, as keyed hashes.
  * - two_factor_codes holds the codes sent by mail, as keyed hashes.
+ * - two_factor_used_confirmations holds the nonces of accepted proofs of a confirmed action, until they expire.
  *
  * Every user with TOTP switched on is copied into two_factor_user_settings as a confirmed TOTP setting with the same
  * encrypted secret. The backup codes are not: they were bcrypt hashes, which cannot be turned into keyed hashes, so
@@ -27,8 +28,8 @@ use Doctrine\Migrations\AbstractMigration;
  * `bin/console bundle:super-admin:change-email <username> <email address>`.
  *
  * down() puts the columns back and copies confirmed TOTP settings of users back into them, without backup codes;
- * settings by mail, those of super admins, every backup code and every code by mail are lost. The email addresses of
- * super admins stay, as their username.
+ * settings by mail, those of super admins, every backup code, every code by mail and every used confirmation are
+ * lost. The email addresses of super admins stay, as their username.
  */
 final class Version20261211090000 extends AbstractMigration
 {
@@ -103,6 +104,15 @@ final class Version20261211090000 extends AbstractMigration
                 REFERENCES super_admin_users (id) ON DELETE CASCADE
         ) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci`');
 
+        $this->addSql('CREATE TABLE two_factor_used_confirmations (
+            id INT AUTO_INCREMENT NOT NULL,
+            nonce VARCHAR(32) NOT NULL,
+            expires_at DATETIME NOT NULL,
+            UNIQUE INDEX uniq_two_factor_used_confirmations_nonce (nonce),
+            INDEX idx_two_factor_used_confirmations_expires (expires_at),
+            PRIMARY KEY (id)
+        ) DEFAULT CHARACTER SET utf8mb4 COLLATE `utf8mb4_unicode_ci`');
+
         $this->addSql('ALTER TABLE super_admin_users
             RENAME COLUMN username TO email,
             RENAME INDEX uniq_1eb5d2e0f85e0677 TO uniq_super_admin_users_email');
@@ -134,6 +144,7 @@ final class Version20261211090000 extends AbstractMigration
             SET users.totp_enabled = 1, users.totp_secret = setting.totp_secret
             WHERE method_type.cid = 'totp' AND setting.confirmed_at IS NOT NULL AND setting.totp_secret IS NOT NULL");
 
+        $this->addSql('DROP TABLE two_factor_used_confirmations');
         $this->addSql('DROP TABLE two_factor_codes');
         $this->addSql('DROP TABLE two_factor_backup_codes');
         $this->addSql('DROP TABLE two_factor_user_settings');

@@ -9,6 +9,7 @@ code per mail.
 | `two_factor_user_settings` | `TwoFactorUserSetting` | De instelling van een account (bevestigd of nog in opzet): welke methode (FK naar `two_factor_method_types`) en bij TOTP het versleutelde secret. |
 | `two_factor_backup_codes` | `TwoFactorBackupCode` | De backup-codes van een instelling, één rij per code (`code_hash`, `used_at`). Weg met de instelling (`ON DELETE CASCADE`). |
 | `two_factor_codes` | `TwoFactorCode` | De verstuurde mailcodes, als gehashte waarden. |
+| `two_factor_used_confirmations` | `TwoFactorUsedConfirmation` | De nonces van geaccepteerde bewijzen van een bevestigde actie, tot ze verlopen (zie Een actie bevestigen). |
 
 De soorten komen uit de master data van de module Auth (`src/Auth/.config/master_data/default.php`,
 `bundle:master-data:load`) en worden op `cid` gematcht; de migratie zet ze er ook in, zodat ze er na het migreren al
@@ -47,6 +48,8 @@ project_template:
             max_attempts: 5           # pogingen per code
             resend_after_seconds: 60  # minimale tijd na een code die nog bruikbaar is (niet bij inloggen)
             max_per_hour: 5           # codes per account per uur, ook gebruikte en verlopen
+            password_reset_url: 'https://mijnapp.nl/wachtwoord-vergeten'          # link in de inlogcodemail; standaard null
+            super_admin_password_reset_url: 'https://mijnapp.nl/beheer/wachtwoord' # idem voor super-admins; standaard null
 ```
 
 Zonder config bestaat er één type `default` met modus `optional`, met beide methodes; de `email_code`- en
@@ -61,7 +64,7 @@ Zonder config bestaat er één type `default` met modus `optional`, met beide me
 Een type op `off` zetten schakelt 2FA van bestaande gebruikers stilzwijgend uit: hun methode blijft staan maar telt niet.
 
 Bij modus `required` geeft `JwtRefreshListener` geen nieuw token (`X-Auth-Token`) aan een account zonder bevestigde
-methode, bijvoorbeeld na `disable` of `bundle:two-factor:reset`. Het lopende token wordt niet ingetrokken maar loopt
+methode, bijvoorbeeld na `disable` of een reset door een super-admin. Het lopende token wordt niet ingetrokken maar loopt
 gewoon af; de volgende login vraagt eerst een methode in te stellen. Een gebruikerstype dat niet in de config staat
 krijgt ook geen nieuw token.
 
@@ -85,8 +88,8 @@ geeft een fout bij het bouwen van de container. Vragen: `TwoFactorPolicyService:
 ## Pogingen: `verify_limit`
 
 Elke poging op een tweede factor telt per account (`TwoFactorAttemptLimiterService`, symfony/rate-limiter, sliding
-window): een TOTP-code, een mailcode en een backup-code, op `/api/auth/2fa/verify` en `/api/profile/2fa/disable` samen
-(en straks bij het bevestigen van een actie). Standaard 5 per 5 minuten. Daarna geeft elke poging, ook met de goede
+window): een TOTP-code, een mailcode en een backup-code, op `/api/auth/2fa/verify`, `/api/profile/2fa/disable` en
+`/api/profile/2fa/confirm` samen. Standaard 5 per 5 minuten. Daarna geeft elke poging, ook met de goede
 code, `429` met `Retry-After` en `{error: 'Too many attempts, try again later', retryAfter}`; de code wordt dan niet
 bekeken en een backup-code gaat niet op. De telling is per account, niet per challenge: opnieuw inloggen geeft geen
 nieuwe pogingen. Een goede code zet de telling op nul. Een challenge die niet klopt telt niet (die is getekend).
@@ -105,9 +108,15 @@ implementatie en zet die als alias in `services.yaml`. Een sleutel die niet in d
 
 ## De mail met de code
 
-De mail komt uit `TwoFactorCodeMailRendererInterface::render(subject, code, validMinutes)`. De bundle levert
+De mail komt uit `TwoFactorCodeMailRendererInterface::render(subject, purpose, code, validMinutes)`. De bundle levert
 `DefaultTwoFactorCodeMailRenderer`; een project met eigen tekst of huisstijl zet de interface als alias naar de eigen
-renderer. De renderer wordt ook aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de
+renderer. `purpose` zegt waar de code voor is (`TwoFactorPurpose`: `LOGIN`, `SETUP` of `CONFIRM_ACTION`).
+
+Alleen bij een inlogcode (`LOGIN`) staat in de standaardmail: "Was jij dit niet? Verander dan je wachtwoord: er is
+geprobeerd in te loggen op je account." "Verander dan je wachtwoord" linkt naar `email_code.password_reset_url`, en
+voor een super-admin naar `email_code.super_admin_password_reset_url`. Zonder URL staat dezelfde zin er zonder link;
+een super-admin zonder eigen URL krijgt nooit de link voor gebruikers (die pagina werkt niet voor hem). De mail voor
+het instellen houdt het onderwerp "Je inlogcode", die voor een actie heet "Je bevestigingscode". De renderer wordt ook aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de
 `mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
 
 De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
@@ -137,7 +146,7 @@ Publiek (de consumer maakt ze open in de eigen `security.yaml`; zie `tests/App/c
 publiek zijn; anders blokkeert de firewall ze.
 
 Met JWT (`/api/profile/2fa/...`): `status`, `setup` en `enable` (TOTP), `email/setup` en `email/enable` (mail),
-`email/code` en `disable`. Uitzetten vraagt een geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt
+`email/code`, `disable`, en `confirm/start` en `confirm` (een actie bevestigen, zie hieronder). Uitzetten vraagt een geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt
 de inlogcode die een ingelogde gebruiker met de mailmethode daarvoor nodig heeft. `status` geeft
 `{enabled, method}`.
 
@@ -145,12 +154,13 @@ Foutantwoorden:
 
 | Status | Wanneer |
 |--------|---------|
-| 400 | Verplicht veld ontbreekt; onbekende `method`; `setup/confirm` of profiel-`enable` zonder gestart instellen; verkeerde code bij profiel-`enable`, `email/enable` of `disable`. |
+| 400 | Verplicht veld ontbreekt; onbekende `method`; ongeldige `action`; `setup/confirm` of profiel-`enable` zonder gestart instellen; verkeerde code bij profiel-`enable`, `email/enable`, `disable` of `confirm`. Op `/api/super-admin/two-factor/reset`: `ownerType` of `identifier` ontbreekt of klopt niet. |
 | 401 | Ongeldige of verlopen challenge (ook van de verkeerde soort of van een super-admin op deze routes); verkeerde code bij `/api/auth/2fa/verify` en `/api/auth/2fa/setup/confirm`; geen geldig token op `/api/profile/2fa/*`. |
-| 403 | Instellen bij modus `off`, of van een methode die het project of het gebruikerstype niet toestaat. |
-| 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode. |
+| 403 | Instellen bij modus `off`, of van een methode die het project of het gebruikerstype niet toestaat; een super-admin die zijn eigen 2FA wil resetten. |
+| 404 | `/api/super-admin/two-factor/reset` voor een onbekend account. |
+| 409 | Al ingeschakeld; `/api/auth/2fa/resend` of `/api/profile/2fa/email/code` voor een account zonder mailmethode; `confirm/start` of `confirm` zonder bevestigde methode (`Two-factor authentication is not enabled`). |
 | 422 | Mailmethode voor een account zonder mailadres. |
-| 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt; te veel pogingen op `/api/auth/2fa/verify` of `/api/profile/2fa/disable` (`verify_limit`). Altijd met `Retry-After` en `retryAfter`. |
+| 429 | Nieuwe code te snel na de vorige of uurlimiet bereikt; te veel pogingen op `/api/auth/2fa/verify`, `/api/profile/2fa/disable` of `/api/profile/2fa/confirm` (`verify_limit`). Altijd met `Retry-After` en `retryAfter`. |
 | 503 | De mail met de code kon niet worden verstuurd (niet bij `/api/auth/login`, zie hieronder). |
 
 ### Gedrag bij inloggen
@@ -203,25 +213,58 @@ niet importeren; het bouwt een eigen login die na het wachtwoord `TwoFactorLogin
 en de challenge-methodes met `TwoFactorOwnerType::SUPER_ADMIN` (zie hierboven). De routes onder `/api/auth/2fa/*`
 zijn alleen voor gebruikers.
 
+## Een actie bevestigen
+
+Een project dat een gevoelige actie (account verwijderen, adres wijzigen) achter de tweede factor wil zetten, laat de
+gebruiker die eerst bevestigen (`TwoFactorConfirmationService`, doel `TwoFactorPurpose::CONFIRM_ACTION`):
+
+1. `POST /api/profile/2fa/confirm/start` `{action}`: bij de mailmethode gaat er een code met doel `confirm_action`
+   (met de wachttijd en het uurlimiet van `email_code`); bij TOTP wordt niets verstuurd. Antwoord `{method}` (`totp`
+   of `email`), zodat de frontend weet welke code hij vraagt.
+2. `POST /api/profile/2fa/confirm` `{action, code}`: een TOTP-code, de gemailde code of een ongebruikte backup-code
+   (die dan op is). Telt mee voor `verify_limit` (429). Antwoord `{confirmationToken}`.
+3. De eigen route van het project krijgt het token mee en roept vlak voor de actie
+   `TwoFactorConfirmationService::assertConfirmed($subject, $action, $token)` aan; die gooit
+   `TwoFactorActionNotConfirmedException` (geef bijvoorbeeld 403) als het bewijs niet klopt.
+
+`action` is de naam die het project kiest: een kleine letter, daarna hoogstens 63 van a-z, 0-9, `.`, `-` en `_`
+(anders 400 `A valid action is required`). Zonder bevestigde methode geven beide routes 409. Een mailcode voor een
+actie werkt niet om in te loggen, en een inlogcode niet voor een actie.
+
+Het bewijs is versleuteld met `CredentialEncryptor` (dus niet te vervalsen) en bevat het soort account, het id, de
+actie, een vervaltijd van 5 minuten en een nonce. `assertConfirmed()` accepteert het één keer, alleen voor dat account
+en die actie: de nonce gaat in `two_factor_used_confirmations`, waarvan de unieke index er van gelijktijdige verzoeken
+maar één doorlaat. Verlopen nonces worden bij elke controle opgeruimd; de tabel bevat geen persoonsgegevens. Een
+eigen tabel in plaats van `two_factor_codes`, omdat een bewijs geen code met pogingen is en een `INSERT` op een unieke
+index zonder lock één keer accepteren garandeert.
+
+Vanuit code met een eigen login (ook super-admins): `start()`, `confirm()` en `assertConfirmed()` met het
+`TwoFactorSubject`. Gooit `InvalidTwoFactorActionException`, `TwoFactorNotEnabledException`,
+`InvalidTwoFactorCodeException` of `TooManyTwoFactorAttemptsException`.
+
 ## Resetten
 
-Een account dat zijn tweede factor kwijt is, gaat uit met:
+Een account dat zijn tweede factor kwijt is, zet een super-admin uit via
+`POST /api/super-admin/two-factor/reset` `{ownerType, identifier}` (`SuperAdminTwoFactorController`,
+`ROLE_SUPER_ADMIN`). `ownerType` is `user` of `super_admin` (de waarden van `TwoFactorOwnerType`), `identifier` het
+e-mailadres. Dit verwijdert de instelling (bevestigd of niet) met haar backup-codes en alle mailcodes; antwoord 204.
+Onbekend account: 404. Een super-admin kan zijn **eigen** 2FA hier niet resetten (403): een gestolen sessie mag de
+tweede factor van die super-admin niet uitzetten; een andere super-admin doet het.
 
-```bash
-php bin/console bundle:two-factor:reset user jan@example.com
-php bin/console bundle:two-factor:reset super-admin rick@example.com
-```
+Net als de andere routes onder `/api/super-admin` heeft de route een stateless firewall van het project op
+`^/api/super-admin` nodig, vóór die op `^/api`, waarvan de gebruiker `ROLE_SUPER_ADMIN` heeft (zie
+`docs/feature-flags.md`). Een project dat de routes van de bundle per bestand importeert, importeert
+`src/Auth/Controller/SuperAdminTwoFactorController.php`.
 
-Dit verwijdert de instelling (bevestigd of niet) met haar backup-codes en alle mailcodes. Onbekend account: exit 1.
-Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
+Het commando `bundle:two-factor:reset` bestaat niet meer. Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
 
 ## Migratie `Version20261211090000`
 
 - **Stopt eerst** als een super-admin een `username` heeft die geen geldig e-mailadres is: de melding noemt id en
   gebruikersnaam van elk. Er is dan nog niets gewijzigd. Zet elk om met
   `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>` en migreer opnieuw.
-- Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings`, `two_factor_backup_codes` en
-  `two_factor_codes`.
+- Maakt `two_factor_method_types` (met `totp` en `email`), `two_factor_user_settings`, `two_factor_backup_codes`,
+  `two_factor_codes` en `two_factor_used_confirmations`.
 - Gebruikers met `totp_enabled = 1` en een secret gaan als bevestigde TOTP-instelling mee naar
   `two_factor_user_settings` (zelfde versleutelde secret).
 - Hun backup-codes gaan **niet** mee: dat waren bcrypt-hashes, die niet naar een keyed hash om te zetten zijn. Ze

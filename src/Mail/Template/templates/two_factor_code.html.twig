@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Je inlogcode</title>
+    <title>{{ title }}</title>
     <style>
         body { font-family: Arial, sans-serif; margin: 0; padding: 0; background-color: #f4f4f4; }
         .container { max-width: 600px; margin: 20px auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
@@ -16,13 +16,14 @@
 <body>
     <div class="container">
         <div class="header">
-            <h2>Je inlogcode</h2>
+            <h2>{{ title }}</h2>
         </div>
         <div class="content">
-            <p>Gebruik deze code om de tweestapsverificatie af te ronden:</p>
+            <p>{{ intro }}</p>
             <p class="code">{{ code }}</p>
             <p>De code is {{ validMinutes }} minuten geldig en werkt één keer.</p>
-            <p>Heb je deze code niet aangevraagd? Dan probeert misschien iemand anders in te loggen met je wachtwoord. Wijzig je wachtwoord en deel deze code met niemand.</p>
+            <p>{{ notice }}</p>
+            <p>Deel deze code met niemand.</p>
         </div>
         <div class="footer">
             <p>Dit is een automatisch bericht. Je kunt hier niet op antwoorden.</p>

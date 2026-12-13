@@ -79,7 +79,18 @@ class ProjectTemplateExtension extends Extension implements PrependExtensionInte
         $container->setParameter('project_template.two_factor.user_types', $config['two_factor']['user_types']);
         $container->setParameter('project_template.two_factor.methods', $config['two_factor']['methods']);
         $container->setParameter('project_template.two_factor.verify_limit', $config['two_factor']['verify_limit']);
-        $container->setParameter('project_template.two_factor.email_code', $config['two_factor']['email_code']);
+        // The links of the login code mail go to its renderer; the policy keeps the numbers of a code.
+        $emailCode = $config['two_factor']['email_code'];
+        $container->setParameter(
+            'project_template.two_factor.email_code.password_reset_url',
+            $emailCode['password_reset_url'],
+        );
+        $container->setParameter(
+            'project_template.two_factor.email_code.super_admin_password_reset_url',
+            $emailCode['super_admin_password_reset_url'],
+        );
+        unset($emailCode['password_reset_url'], $emailCode['super_admin_password_reset_url']);
+        $container->setParameter('project_template.two_factor.email_code', $emailCode);
 
         // Store bundle directory for routing
         $container->setParameter('project_template.bundle_dir', dirname(__DIR__));

@@ -116,7 +116,11 @@ readonly class TwoFactorLoginService
 
         $setting = $this->setupService->findConfirmedSettingOf($subject);
 
-        if ($setting === null || !$this->setupService->verifySecondFactor($subject, $setting, $code)) {
+        if ($setting === null) {
+            return null;
+        }
+
+        if (!$this->setupService->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::LOGIN)) {
             return null;
         }
 

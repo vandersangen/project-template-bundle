@@ -237,7 +237,12 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $setting = $service->findConfirmedSettingOf($user);
         $this->assertNotNull($setting);
 
-        $this->assertTrue($service->verifySecondFactor($user, $setting, TOTP::createFromSecret($secret)->now()));
+        $this->assertTrue($service->verifySecondFactor(
+            $user,
+            $setting,
+            TOTP::createFromSecret($secret)->now(),
+            TwoFactorPurpose::LOGIN,
+        ));
     }
 
     public function testStartingAgainReplacesAnUnconfirmedMethod(): void
@@ -276,8 +281,8 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $setting = $service->findConfirmedSettingOf($user);
         $this->assertNotNull($setting);
 
-        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0]));
-        $this->assertFalse($service->verifySecondFactor($user, $setting, $backupCodes[0]));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0], TwoFactorPurpose::LOGIN));
+        $this->assertFalse($service->verifySecondFactor($user, $setting, $backupCodes[0], TwoFactorPurpose::LOGIN));
 
         $unitOfWork = $this->entityManager->getUnitOfWork();
         $unitOfWork->computeChangeSets();
@@ -286,7 +291,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
             'SELECT COUNT(1) FROM two_factor_backup_codes WHERE two_factor_user_setting_id = ? AND used_at IS NULL',
             [$setting->getId()],
         ));
-        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1]));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1], TwoFactorPurpose::LOGIN));
     }
 
     public function testAfterTheVerifyLimitEvenTheRightCodeIsRefusedUntilTheWaitIsOver(): void
@@ -298,11 +303,11 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNotNull($setting);
 
         for ($attempt = 1; $attempt <= 5; $attempt++) {
-            $this->assertFalse($service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz'));
+            $this->assertFalse($service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz', TwoFactorPurpose::LOGIN));
         }
 
         try {
-            $service->verifySecondFactor($user, $setting, $backupCodes[0]);
+            $service->verifySecondFactor($user, $setting, $backupCodes[0], TwoFactorPurpose::LOGIN);
             $this->fail('Expected a TooManyTwoFactorAttemptsException.');
         } catch (TooManyTwoFactorAttemptsException $exception) {
             $this->assertGreaterThan(0, $exception->retryAfterSeconds);
@@ -339,16 +344,16 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNotNull($setting);
 
         for ($attempt = 1; $attempt <= 4; $attempt++) {
-            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz');
+            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz', TwoFactorPurpose::LOGIN);
         }
 
-        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0]));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[0], TwoFactorPurpose::LOGIN));
 
         for ($attempt = 1; $attempt <= 4; $attempt++) {
-            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz');
+            $service->verifySecondFactor($user, $setting, 'zzzzz-zzzzz', TwoFactorPurpose::LOGIN);
         }
 
-        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1]));
+        $this->assertTrue($service->verifySecondFactor($user, $setting, $backupCodes[1], TwoFactorPurpose::LOGIN));
     }
 
     public function testDisableTotpWithACurrentCode(): void

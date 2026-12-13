@@ -11,14 +11,20 @@ alle consumers bij hun eerstvolgende `composer update`.
   `optional`). Welke methodes ingesteld kunnen worden zegt `two_factor.methods` (standaard `totp` en `email`), per
   gebruikerstype te vervangen met `user_types.<type>.methods`; een resolver (`TwoFactorUserTypeResolverInterface`) zegt bij welk type een account hoort, een renderer
   (`TwoFactorCodeMailRendererInterface`) maakt de mail. Nieuw: `MailService::sendNow()`, de routes
-  `/api/auth/2fa/{resend,setup,setup/confirm}`, `/api/profile/2fa/email/{setup,enable,code}`, het commando
-  `bundle:two-factor:reset <user|super-admin> <e-mailadres>` en `bundle:super-admin:change-email <huidig> <nieuw>`.
+  `/api/auth/2fa/{resend,setup,setup/confirm}`, `/api/profile/2fa/email/{setup,enable,code}`,
+  `POST /api/super-admin/two-factor/reset` (`{ownerType: user|super_admin, identifier}`: een super-admin zet de 2FA
+  van een ander account uit, niet die van zichzelf), `POST /api/profile/2fa/confirm/start` en `/api/profile/2fa/confirm`
+  met `TwoFactorConfirmationService` (een actie bevestigen met de tweede factor: een eenmalig bewijs van 5 minuten,
+  te controleren met `assertConfirmed()`), en `bundle:super-admin:change-email <huidig> <nieuw>`. De inlogcodemail
+  zegt "Was jij dit niet? Verander dan je wachtwoord: …", met een link als `two_factor.email_code.password_reset_url`
+  (en voor super-admins `super_admin_password_reset_url`) is ingesteld.
   De 2FA-gegevens staan in `two_factor_method_types` (uit master data, `cid` `totp`/`email`), `two_factor_user_settings`,
-  `two_factor_backup_codes` en `two_factor_codes`.
+  `two_factor_backup_codes`, `two_factor_codes` en `two_factor_used_confirmations`.
   - **Breaking, lees dit vóór het updaten:**
     - Nieuwe vereiste dependencies: `symfony/clock` (`^7.4 || ^8.0`) en `symfony/rate-limiter` (`7.4.*`), in
       `composer.json`; die komen bij elke consumer mee bij `composer update`.
-    - **`POST /api/auth/2fa/verify` en `POST /api/profile/2fa/disable` kunnen `429` geven** (met `Retry-After` en
+    - **`POST /api/auth/2fa/verify` en `POST /api/profile/2fa/disable` kunnen `429` geven** (net als het nieuwe
+      `POST /api/profile/2fa/confirm`; met `Retry-After` en
       `{error, retryAfter}`): standaard na 5 pogingen per account in 5 minuten, ook met de goede code
       (`two_factor.verify_limit: {limit, interval}`). Een frontend die daar alleen 400/401 verwacht, moet 429 tonen. De
       tellingen staan in `cache.app`.
@@ -66,6 +72,10 @@ alle consumers bij hun eerstvolgende `composer update`.
   - Instellen van een methode die het project of het gebruikerstype niet toestaat geeft 403; login en register bieden
     alleen toegestane methodes aan. Een al bevestigde methode die niet meer is toegestaan blijft werken bij inloggen,
     maar kan niet opnieuw ingesteld worden.
+  - `TwoFactorSetupService::verifySecondFactor()` vraagt als vierde argument het `TwoFactorPurpose` dat een mailcode moet
+    hebben (`LOGIN` bij inloggen en `disable`, `CONFIRM_ACTION` bij een actie), en
+    `TwoFactorCodeMailRendererInterface::render()` krijgt het doel als tweede argument
+    (`render(subject, purpose, code, validMinutes)`). Een eigen renderer past de signatuur aan.
   - `TwoFactorLoginService::completeWithCode()`, `resendCode()`, `startSetupWithChallenge()` en
     `confirmSetupWithChallenge()` vragen het `TwoFactorOwnerType` verplicht; er is geen standaard meer die beide
     soorten challenge accepteert. `completeWithCode()` (en `TwoFactorSetupService::verifySecondFactor()`/`disable()`)

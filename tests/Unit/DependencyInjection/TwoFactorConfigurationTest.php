@@ -44,8 +44,26 @@ class TwoFactorConfigurationTest extends TestCase
                 'max_attempts' => 5,
                 'resend_after_seconds' => 60,
                 'max_per_hour' => 5,
+                'password_reset_url' => null,
+                'super_admin_password_reset_url' => null,
             ],
             $config['email_code'],
+        );
+    }
+
+    public function testPasswordResetUrlsAreKept(): void
+    {
+        $config = $this->process([
+            'email_code' => [
+                'password_reset_url' => 'https://example.com/wachtwoord-vergeten',
+                'super_admin_password_reset_url' => 'https://example.com/superbeheer/wachtwoord',
+            ],
+        ]);
+
+        $this->assertSame('https://example.com/wachtwoord-vergeten', $config['email_code']['password_reset_url']);
+        $this->assertSame(
+            'https://example.com/superbeheer/wachtwoord',
+            $config['email_code']['super_admin_password_reset_url'],
         );
     }
 

@@ -39,6 +39,11 @@ trait TwoFactorErrorResponseTrait
         return $this->json(['error' => 'Two-factor authentication is already enabled'], Response::HTTP_CONFLICT);
     }
 
+    private function notEnabledResponse(): JsonResponse
+    {
+        return $this->json(['error' => 'Two-factor authentication is not enabled'], Response::HTTP_CONFLICT);
+    }
+
     private function noEmailMethodResponse(): JsonResponse
     {
         return $this->json(['error' => 'Two-factor by mail is not enabled'], Response::HTTP_CONFLICT);

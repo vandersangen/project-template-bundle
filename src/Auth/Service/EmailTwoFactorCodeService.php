@@ -263,7 +263,7 @@ final readonly class EmailTwoFactorCodeService
             throw $exception;
         }
 
-        $this->mailCode($email, $subject, $code, $settings['valid_minutes']);
+        $this->mailCode($email, $subject, $purpose, $code, $settings['valid_minutes']);
     }
 
     /**
@@ -335,6 +335,7 @@ final readonly class EmailTwoFactorCodeService
     /**
      * @param string           $email        The address the code goes to.
      * @param TwoFactorSubject $subject      The account the code is for.
+     * @param TwoFactorPurpose $purpose      What the code is for.
      * @param string           $code         The code.
      * @param int              $validMinutes How many minutes the code is valid.
      *
@@ -343,11 +344,12 @@ final readonly class EmailTwoFactorCodeService
     private function mailCode(
         string $email,
         TwoFactorSubject $subject,
+        TwoFactorPurpose $purpose,
         #[SensitiveParameter] string $code,
         int $validMinutes,
     ): void {
-        $mail = $this->mailRenderer->render($subject, $code, $validMinutes);
-        $storedMail = $this->mailRenderer->render($subject, self::MASK, $validMinutes);
+        $mail = $this->mailRenderer->render($subject, $purpose, $code, $validMinutes);
+        $storedMail = $this->mailRenderer->render($subject, $purpose, self::MASK, $validMinutes);
 
         try {
             $this->mailService->sendNow($mail->subject, $mail->html, [$email], $storedMail->html);

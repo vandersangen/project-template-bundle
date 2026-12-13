@@ -206,7 +206,7 @@ readonly class TwoFactorSetupService
             return false;
         }
 
-        if (!$this->verifySecondFactor($subject, $setting, $code)) {
+        if (!$this->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::LOGIN)) {
             return false;
         }
 
@@ -225,9 +225,11 @@ readonly class TwoFactorSetupService
      * Every call counts as an attempt of the account (verify_limit, TwoFactorAttemptLimiterService) before the code is
      * looked at; a right code starts the count again.
      *
-     * @param TwoFactorSubject     $subject The account.
-     * @param TwoFactorUserSetting $setting The confirmed setting of the account.
-     * @param string               $code    The code as typed.
+     * @param TwoFactorSubject     $subject         The account.
+     * @param TwoFactorUserSetting $setting         The confirmed setting of the account.
+     * @param string               $code            The code as typed.
+     * @param TwoFactorPurpose     $mailCodePurpose For the method by mail: the purpose the mailed code must have (login
+     *                                              for a login and for disable, confirm_action for an action).
      *
      * @return bool Whether the code proves the second factor.
      *
@@ -237,11 +239,12 @@ readonly class TwoFactorSetupService
         TwoFactorSubject $subject,
         TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
+        TwoFactorPurpose $mailCodePurpose,
     ): bool {
         $this->attemptLimiterService->claimAttemptOf($subject);
 
         $isValid = $this->isShapedLikeMethodCode($setting, $code)
-            ? $this->isValidMethodCode($subject, $setting, $code)
+            ? $this->isValidMethodCode($subject, $setting, $code, $mailCodePurpose)
             : $this->backupCodeService->useBackupCode($setting, $code);
 
         if ($isValid) {
@@ -318,19 +321,21 @@ readonly class TwoFactorSetupService
     }
 
     /**
-     * @param TwoFactorSubject     $subject The account.
-     * @param TwoFactorUserSetting $setting The confirmed setting.
-     * @param string               $code    The code as typed.
+     * @param TwoFactorSubject     $subject         The account.
+     * @param TwoFactorUserSetting $setting         The confirmed setting.
+     * @param string               $code            The code as typed.
+     * @param TwoFactorPurpose     $mailCodePurpose The purpose a code by mail must have.
      *
-     * @return bool Whether the code is a valid TOTP code, or a valid login code by mail, of the setting.
+     * @return bool Whether the code is a valid TOTP code, or a valid code by mail of that purpose, of the setting.
      */
     private function isValidMethodCode(
         TwoFactorSubject $subject,
         TwoFactorUserSetting $setting,
         #[SensitiveParameter] string $code,
+        TwoFactorPurpose $mailCodePurpose,
     ): bool {
         if ($setting->getMethod() === TwoFactorMethodType::EMAIL) {
-            return $this->emailCodeService->verifyCode($subject, TwoFactorPurpose::LOGIN, $code);
+            return $this->emailCodeService->verifyCode($subject, $mailCodePurpose, $code);
         }
 
         $encryptedSecret = $setting->getTotpSecret();

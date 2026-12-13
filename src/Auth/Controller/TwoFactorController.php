@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Controller;
 
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorActionException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
@@ -15,7 +16,9 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentExcept
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorConfirmationService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
@@ -29,20 +32,24 @@ use Symfony\Component\Routing\Attribute\Route;
  * Two-factor setup for the signed-in user: an authenticator app (TOTP) or a code by mail.
  *
  * A setup is a two-step handshake: setup() (or email/setup()) starts it, and enable() (or email/enable()) confirms
- * the user can produce a valid code before two-factor is switched on and the one-time backup codes are returned. All
- * routes live under the JWT-protected /api firewall.
+ * the user can produce a valid code before two-factor is switched on and the one-time backup codes are returned.
+ * confirm/start and confirm hand out a proof that the user confirmed an action with the second factor, which the
+ * project checks with TwoFactorConfirmationService::assertConfirmed(). All routes live under the JWT-protected /api
+ * firewall.
  */
 class TwoFactorController extends AbstractController
 {
     use TwoFactorErrorResponseTrait;
 
     /**
-     * @param TwoFactorSetupService $setupService Sets up and switches off a method.
-     * @param TwoFactorLoginService $loginService Mails a login code for the method by mail.
+     * @param TwoFactorSetupService        $setupService        Sets up and switches off a method.
+     * @param TwoFactorLoginService        $loginService        Mails a login code for the method by mail.
+     * @param TwoFactorConfirmationService $confirmationService Confirms an action with the second factor.
      */
     public function __construct(
         private readonly TwoFactorSetupService $setupService,
         private readonly TwoFactorLoginService $loginService,
+        private readonly TwoFactorConfirmationService $confirmationService,
     ) {
     }
 
@@ -186,6 +193,89 @@ class TwoFactorController extends AbstractController
     }
 
     /**
+     * Starts confirming an action: mails a code for the method by mail; with an authenticator app nothing is sent.
+     *
+     * @param Request $request A JSON body {"action": name}.
+     *
+     * @return JsonResponse {method}: the method whose code confirm() asks for, or the error.
+     */
+    #[Route('/api/profile/2fa/confirm/start', name: 'profile_2fa_confirm_start', methods: ['POST'])]
+    public function startConfirmation(Request $request): JsonResponse
+    {
+        $user = $this->requireUser();
+
+        if (!$user instanceof User) {
+            return $this->authenticationRequiredResponse();
+        }
+
+        $action = $this->decode($request)['action'] ?? null;
+
+        if (!is_string($action)) {
+            return $this->invalidActionResponse();
+        }
+
+        try {
+            $method = $this->confirmationService->start($user, $action);
+        } catch (InvalidTwoFactorActionException) {
+            return $this->invalidActionResponse();
+        } catch (TwoFactorNotEnabledException) {
+            return $this->notEnabledResponse();
+        } catch (
+            NoTwoFactorEmailAddressException
+            | TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | TwoFactorCodeNotSentException $exception
+        ) {
+            return $this->codeMailErrorResponse($exception);
+        }
+
+        return $this->json(['method' => $method->value]);
+    }
+
+    /**
+     * Confirms an action with a code of the method or a backup code, counted by verify_limit.
+     *
+     * @param Request $request A JSON body {"action": name, "code": code}.
+     *
+     * @return JsonResponse {confirmationToken}: the proof, valid for five minutes and accepted once; or the error.
+     */
+    #[Route('/api/profile/2fa/confirm', name: 'profile_2fa_confirm', methods: ['POST'])]
+    public function confirmAction(Request $request): JsonResponse
+    {
+        $user = $this->requireUser();
+
+        if (!$user instanceof User) {
+            return $this->authenticationRequiredResponse();
+        }
+
+        $body = $this->decode($request);
+        $action = $body['action'] ?? null;
+        $code = (string) ($body['code'] ?? '');
+
+        if (!is_string($action)) {
+            return $this->invalidActionResponse();
+        }
+
+        if ($code === '') {
+            return $this->json(['error' => 'Code is required'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $confirmationToken = $this->confirmationService->confirm($user, $action, $code);
+        } catch (InvalidTwoFactorActionException) {
+            return $this->invalidActionResponse();
+        } catch (TwoFactorNotEnabledException) {
+            return $this->notEnabledResponse();
+        } catch (TooManyTwoFactorAttemptsException $exception) {
+            return $this->tooManyAttemptsResponse($exception);
+        } catch (InvalidTwoFactorCodeException) {
+            return $this->json(['error' => 'Invalid code'], Response::HTTP_BAD_REQUEST);
+        }
+
+        return $this->json(['confirmationToken' => $confirmationToken]);
+    }
+
+    /**
      * Confirms the started setup, whichever method it is for.
      *
      * @param Request $request The request with the code.
@@ -218,6 +308,11 @@ class TwoFactorController extends AbstractController
 
         // Backup codes are returned exactly once; the plaintext is never stored.
         return $this->json(['backupCodes' => $backupCodes]);
+    }
+
+    private function invalidActionResponse(): JsonResponse
+    {
+        return $this->json(['error' => 'A valid action is required'], Response::HTTP_BAD_REQUEST);
     }
 
     private function authenticationRequiredResponse(): JsonResponse

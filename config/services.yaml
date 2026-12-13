@@ -118,6 +118,11 @@ services:
     VanDerSangen\ProjectTemplateBundle\Auth\Mail\TwoFactorCodeMailRendererInterface:
         alias: VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer
 
+    VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer:
+        arguments:
+            $passwordResetUrl: '%project_template.two_factor.email_code.password_reset_url%'
+            $superAdminPasswordResetUrl: '%project_template.two_factor.email_code.super_admin_password_reset_url%'
+
     # Queue Module Services
     VanDerSangen\ProjectTemplateBundle\Queue\Service\QueueService:
         arguments:

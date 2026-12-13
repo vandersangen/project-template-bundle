@@ -10,7 +10,8 @@ use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Repository\SuperAdminUserRepos
 use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 
 /**
- * Finds the account behind an owner type and id, as a challenge carries them.
+ * Finds the account behind an owner type and an id, as a challenge carries them, or an email address, as a super admin
+ * types it to reset an account.
  */
 readonly class TwoFactorSubjectService
 {
@@ -35,6 +36,20 @@ readonly class TwoFactorSubjectService
         return match ($type) {
             TwoFactorOwnerType::USER => $this->userService->findById($id),
             TwoFactorOwnerType::SUPER_ADMIN => $this->superAdminUserRepository->find($id),
+        };
+    }
+
+    /**
+     * @param TwoFactorOwnerType $type  Whether the account is a user or a super admin.
+     * @param string             $email The email address the account signs in with.
+     *
+     * @return TwoFactorSubject|null The account, or null when there is none with that address.
+     */
+    public function findSubjectByEmail(TwoFactorOwnerType $type, string $email): ?TwoFactorSubject
+    {
+        return match ($type) {
+            TwoFactorOwnerType::USER => $this->userService->findByEmail($email),
+            TwoFactorOwnerType::SUPER_ADMIN => $this->superAdminUserRepository->findByEmail($email),
         };
     }
 }

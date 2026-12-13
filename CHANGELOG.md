@@ -103,22 +103,6 @@ niet mee.
       account). Die route vraagt, net als de andere routes onder `/api/super-admin`, een stateless firewall van het
       project op `^/api/super-admin`. Een project dat de controllers van de bundle per bestand importeert, importeert
       `src/Auth/Controller/SuperAdminTwoFactorController.php`. Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
-    - Alleen voor wie al op een eerdere stand van deze 2FA-wijziging bouwde (niet uitgebracht in 0.9, zoals de eigen
-      login van RENCO):
-      - Het commando `bundle:two-factor:reset` is weg; gebruik de route hierboven.
-      - `TwoFactorLoginService::completeWithCode()`, `resendCode()`, `startSetupWithChallenge()` en
-        `confirmSetupWithChallenge()` vragen het `TwoFactorOwnerType` verplicht als laatste argument; er is geen
-        standaard meer die beide soorten challenge accepteert. `completeWithCode()` (en
-        `TwoFactorSetupService::verifySecondFactor()`/`disable()`) gooien `TooManyTwoFactorAttemptsException` als de
-        pogingen op zijn.
-      - `TwoFactorSetupService::verifySecondFactor()` vraagt als vierde argument het `TwoFactorPurpose` dat een
-        mailcode moet hebben (`LOGIN` bij inloggen en `disable`, `CONFIRM_ACTION` bij een actie).
-      - `TwoFactorCodeMailRendererInterface::render()` krijgt het doel als tweede argument
-        (`render(subject, purpose, code, validMinutes)`); een eigen renderer past de signatuur aan.
-      - `TwoFactorMethod`/`TwoFactorMethodRepository` heten `TwoFactorUserSetting`/`TwoFactorUserSettingRepository`
-        (tabel `two_factor_user_settings`), en `TwoFactorSetupService::findConfirmedMethodOf()` heet
-        `findConfirmedSettingOf()`.
-      - `MailEmailFactory::createEmail()` heet `emailForStoredMail()`.
   - **Migratie `Version20261211090000`:** stopt vooraf als een super-admin een gebruikersnaam heeft die geen geldig
     e-mailadres is (zie hierboven). Maakt de vijf `two_factor_*`-tabellen en zet `totp` en `email` in
     `two_factor_method_types`. Bevestigde TOTP van gebruikers gaat mee naar `two_factor_user_settings`, zonder

@@ -19,8 +19,6 @@ use VanDerSangen\ProjectTemplateBundle\Mail\Template\DefaultMailTemplate;
  */
 final readonly class DefaultTwoFactorCodeMailRenderer implements TwoFactorCodeMailRendererInterface
 {
-    private const string LOGIN_SUBJECT = 'Je inlogcode';
-    private const string CONFIRM_ACTION_SUBJECT = 'Je bevestigingscode';
     private const string CHANGE_PASSWORD = 'Verander dan je wachtwoord';
 
     /**
@@ -45,7 +43,7 @@ final readonly class DefaultTwoFactorCodeMailRenderer implements TwoFactorCodeMa
         #[SensitiveParameter] string $code,
         int $validMinutes,
     ): TwoFactorCodeMail {
-        $title = $purpose === TwoFactorPurpose::CONFIRM_ACTION ? self::CONFIRM_ACTION_SUBJECT : self::LOGIN_SUBJECT;
+        $title = $this->titleFor($purpose);
 
         $html = strtr(DefaultMailTemplate::load(DefaultMailTemplate::TWO_FACTOR_CODE), [
             '{{ title }}' => $title,
@@ -61,6 +59,21 @@ final readonly class DefaultTwoFactorCodeMailRenderer implements TwoFactorCodeMa
     /**
      * @param TwoFactorPurpose $purpose What the code is for.
      *
+     * @return string The subject and heading of the mail.
+     */
+    private function titleFor(TwoFactorPurpose $purpose): string
+    {
+        return match ($purpose) {
+            TwoFactorPurpose::LOGIN => 'Je inlogcode',
+            TwoFactorPurpose::SETUP => 'Je code om tweestapsverificatie in te stellen',
+            TwoFactorPurpose::CONFIRM_ACTION => 'Je bevestigingscode',
+            TwoFactorPurpose::DISABLE => 'Je code om tweestapsverificatie uit te zetten',
+        };
+    }
+
+    /**
+     * @param TwoFactorPurpose $purpose What the code is for.
+     *
      * @return string The sentence above the code.
      */
     private function introFor(TwoFactorPurpose $purpose): string
@@ -69,6 +82,7 @@ final readonly class DefaultTwoFactorCodeMailRenderer implements TwoFactorCodeMa
             TwoFactorPurpose::LOGIN => 'Gebruik deze code om in te loggen:',
             TwoFactorPurpose::SETUP => 'Gebruik deze code om tweestapsverificatie in te stellen:',
             TwoFactorPurpose::CONFIRM_ACTION => 'Gebruik deze code om je actie te bevestigen:',
+            TwoFactorPurpose::DISABLE => 'Gebruik deze code om tweestapsverificatie uit te zetten:',
         };
     }
 

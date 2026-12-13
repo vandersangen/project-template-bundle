@@ -158,24 +158,6 @@ readonly class TwoFactorLoginService
     {
         $subject = $this->findSubjectOfChallenge($challenge, TwoFactorPurpose::LOGIN, $ownerType)
             ?? throw new InvalidTwoFactorChallengeException();
-
-        $this->sendLoginCodeByMail($subject);
-    }
-
-    /**
-     * Mails a login code to an account whose confirmed method is the method by mail; a signed-in account needs one
-     * to switch two-factor off.
-     *
-     * @param TwoFactorSubject $subject The account.
-     *
-     * @throws NoEmailTwoFactorMethodException     When the account's confirmed method is not the method by mail.
-     * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
-     * @throws TwoFactorCodeResendTooSoonException When the previous code is younger than allowed.
-     * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
-     * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
-     */
-    public function sendLoginCodeByMail(TwoFactorSubject $subject): void
-    {
         $setting = $this->setupService->findConfirmedSettingOf($subject);
 
         if ($setting === null || $setting->getMethod() !== TwoFactorMethodType::EMAIL) {

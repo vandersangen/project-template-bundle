@@ -21,8 +21,8 @@ interface TwoFactorCodeMailRendererInterface
 {
     /**
      * @param TwoFactorSubject $subject      The account the code is for.
-     * @param TwoFactorPurpose $purpose      What the code is for: signing in, setting up a method or confirming an
-     *                                       action.
+     * @param TwoFactorPurpose $purpose      What the code is for: signing in, setting up a method, confirming an
+     *                                       action or switching two-factor off.
      * @param string           $code         The code, or the mask for the stored copy.
      * @param int              $validMinutes How many minutes the code is valid.
      */

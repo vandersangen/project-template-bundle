@@ -186,6 +186,30 @@ class EmailTwoFactorFlowTest extends WebTestCase
         self::assertNull($status['method']);
     }
 
+    public function testTheProfileCodeIsADisableCodeWithoutTheLineAboutALogin(): void
+    {
+        $enrolled = $this->enrollEmail();
+
+        $this->json('POST', '/api/profile/2fa/email/code', token: $enrolled['token']);
+
+        $codeMails = $this->codeMails();
+        self::assertCount(1, $codeMails);
+        self::assertSame('Je code om tweestapsverificatie uit te zetten', $codeMails[0]->getSubject());
+        self::assertStringNotContainsString('Was jij dit niet?', (string) $codeMails[0]->getHtmlBody());
+    }
+
+    public function testALoginCodeDoesNotSwitchTheEmailMethodOff(): void
+    {
+        $enrolled = $this->enrollEmail();
+        $this->login($enrolled['email']);
+
+        $this->json('POST', '/api/profile/2fa/disable', body: [
+            'code' => $this->codeFromLastMail(),
+        ], token: $enrolled['token']);
+
+        self::assertResponseStatusCodeSame(Response::HTTP_BAD_REQUEST);
+    }
+
     public function testProfileCodeWithoutAnEmailMethodIsAConflict(): void
     {
         $token = $this->register()['token'];
@@ -367,7 +391,7 @@ class EmailTwoFactorFlowTest extends WebTestCase
         $codeMails = [];
 
         foreach (self::getMailerMessages() as $message) {
-            if ($message instanceof Email && $message->getSubject() === 'Je inlogcode') {
+            if ($message instanceof Email && str_contains((string) $message->getHtmlBody(), 'class="code"')) {
                 $codeMails[] = $message;
             }
         }

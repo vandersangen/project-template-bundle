@@ -19,7 +19,6 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableExcep
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotEnabledException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorConfirmationService;
-use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -42,13 +41,12 @@ class TwoFactorController extends AbstractController
     use TwoFactorErrorResponseTrait;
 
     /**
-     * @param TwoFactorSetupService        $setupService        Sets up and switches off a method.
-     * @param TwoFactorLoginService        $loginService        Mails a login code for the method by mail.
+     * @param TwoFactorSetupService        $setupService        Sets up and switches off a method, and mails the code
+     *                                                          to switch off.
      * @param TwoFactorConfirmationService $confirmationService Confirms an action with the second factor.
      */
     public function __construct(
         private readonly TwoFactorSetupService $setupService,
-        private readonly TwoFactorLoginService $loginService,
         private readonly TwoFactorConfirmationService $confirmationService,
     ) {
     }
@@ -143,7 +141,7 @@ class TwoFactorController extends AbstractController
         }
 
         try {
-            $this->loginService->sendLoginCodeByMail($user);
+            $this->setupService->sendDisableCode($user);
         } catch (NoEmailTwoFactorMethodException) {
             return $this->noEmailMethodResponse();
         } catch (

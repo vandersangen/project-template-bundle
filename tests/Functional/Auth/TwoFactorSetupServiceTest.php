@@ -479,7 +479,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertNull($this->settingRepository->findSettingOf($user));
     }
 
-    public function testDisableEmailNeedsALoginCodeNotASetupCode(): void
+    public function testDisableEmailNeedsADisableCodeNotASetupOrLoginCode(): void
     {
         $user = $this->createUser();
         $service = $this->service();
@@ -491,6 +491,9 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->assertFalse($service->disable($user, $this->codeFromLastMail()));
 
         $this->emailCodeService->sendCode($user, TwoFactorPurpose::LOGIN);
+        $this->assertFalse($service->disable($user, $this->codeFromLastMail()));
+
+        $service->sendDisableCode($user);
         $this->assertTrue($service->disable($user, $this->codeFromLastMail()));
         $this->assertNull($this->settingRepository->findSettingOf($user));
     }

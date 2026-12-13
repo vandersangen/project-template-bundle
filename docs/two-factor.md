@@ -155,14 +155,16 @@ implementatie en zet die als alias in `services.yaml`. Een sleutel die niet in d
 
 De mail komt uit `TwoFactorCodeMailRendererInterface::render(subject, purpose, code, validMinutes)`. De bundle levert
 `DefaultTwoFactorCodeMailRenderer`; een project met eigen tekst of huisstijl zet de interface als alias naar de eigen
-renderer. `purpose` zegt waar de code voor is (`TwoFactorPurpose`: `LOGIN`, `SETUP` of `CONFIRM_ACTION`).
+renderer. `purpose` zegt waar de code voor is (`TwoFactorPurpose`: `LOGIN`, `SETUP`, `CONFIRM_ACTION` of `DISABLE`).
 
 Alleen bij een inlogcode (`LOGIN`) staat in de standaardmail: "Was jij dit niet? Verander dan je wachtwoord: er is
 geprobeerd in te loggen op je account." "Verander dan je wachtwoord" linkt naar `email_code.password_reset_url`, en
 voor een super-admin naar `email_code.super_admin_password_reset_url`. Zonder URL staat dezelfde zin er zonder link;
-een super-admin zonder eigen URL krijgt nooit de link voor gebruikers (die pagina werkt niet voor hem). De mail voor
-het instellen houdt het onderwerp "Je inlogcode", die voor een actie heet "Je bevestigingscode". De renderer wordt ook
-aangeroepen met een masker (`••••••`) in plaats van de code: dat is de tekst die in de `mails`-tabel komt. Toon de code dus alleen waar hij is meegegeven en zet hem nooit in het onderwerp.
+een super-admin zonder eigen URL krijgt nooit de link voor gebruikers (die pagina werkt niet voor hem). Het onderwerp
+(en de kop) hangt af van het doel: "Je inlogcode", "Je code om tweestapsverificatie in te stellen", "Je
+bevestigingscode" (een actie) en "Je code om tweestapsverificatie uit te zetten". De renderer wordt ook aangeroepen met
+een masker (`••••••`) in plaats van de code: dat is de tekst die in de `mails`-tabel komt. Toon de code dus alleen waar
+hij is meegegeven en zet hem nooit in het onderwerp.
 
 De mail gaat via `MailService::sendNow()`: direct, niet via de queue, omdat een code die minuten wacht niets meer
 waard is. `sendNow()` verstuurt via de transports zelf (`mailer.transports`), niet via `MailerInterface`; ook een
@@ -192,8 +194,10 @@ publiek zijn; anders blokkeert de firewall ze.
 
 Met JWT (`/api/profile/2fa/...`): `status`, `setup` en `enable` (TOTP), `email/setup` en `email/enable` (mail),
 `email/code`, `disable`, en `confirm/start` en `confirm` (een actie bevestigen, zie hieronder). Uitzetten vraagt een
-geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt de inlogcode die een ingelogde gebruiker met de
-mailmethode daarvoor nodig heeft. `status` geeft `{enabled, method}`.
+geldige code of backup-code. `POST /api/profile/2fa/email/code` mailt de code die een ingelogde gebruiker met de
+mailmethode daarvoor nodig heeft: een code met doel `disable` (`TwoFactorSetupService::sendDisableCode()`, onderwerp
+"Je code om tweestapsverificatie uit te zetten"), zonder de regel over een inlogpoging. Een inlogcode zet 2FA niet
+uit, en een code om uit te zetten logt niet in. `status` geeft `{enabled, method}`.
 
 Foutantwoorden:
 
@@ -240,7 +244,8 @@ Een project dat `AuthController` niet gebruikt, roept `TwoFactorLoginService` aa
    dan het eigen token uit. Geef als `$clientIp` `$request->getClientIp()` mee: de pogingen tellen dan per account en
    adres (met `null` per account, en dan kan één adres de eigenaar buitensluiten). Bij te veel pogingen gooit hij
    `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`): geef 429.
-3. Verder: `resendCode()`, `sendLoginCodeByMail()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`.
+3. Verder: `resendCode()`, `startSetupWithChallenge()` en `confirmSetupWithChallenge()`. Een code om uit te zetten
+   mailt `TwoFactorSetupService::sendDisableCode()`.
 
 De methodes met een challenge (`completeWithCode`, `resendCode`, `startSetupWithChallenge`,
 `confirmSetupWithChallenge`) vragen als laatste argument **verplicht** het `TwoFactorOwnerType` dat de eigen login

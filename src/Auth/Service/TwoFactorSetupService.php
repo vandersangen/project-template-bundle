@@ -12,6 +12,7 @@ use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMode;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorPurpose;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
@@ -189,8 +190,8 @@ readonly class TwoFactorSetupService
     /**
      * Switches two-factor off with a valid code, so a stolen but still signed-in session cannot do it silently.
      *
-     * Accepted are a TOTP code for an authenticator app, a fresh login code by mail for the method by mail, or for
-     * either an unused backup code.
+     * Accepted are a TOTP code for an authenticator app, a code from sendDisableCode() for the method by mail (not a
+     * login code), or for either an unused backup code.
      *
      * @param TwoFactorSubject $subject The account.
      * @param string           $code    The code as typed.
@@ -207,13 +208,35 @@ readonly class TwoFactorSetupService
             return false;
         }
 
-        if (!$this->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::LOGIN)) {
+        if (!$this->verifySecondFactor($subject, $setting, $code, TwoFactorPurpose::DISABLE)) {
             return false;
         }
 
         $this->resetService->resetTwoFactorOf($subject);
 
         return true;
+    }
+
+    /**
+     * Mails a code to switch two-factor off to an account whose confirmed method is the method by mail.
+     *
+     * @param TwoFactorSubject $subject The signed-in account.
+     *
+     * @throws NoEmailTwoFactorMethodException     When the account's confirmed method is not the method by mail.
+     * @throws NoTwoFactorEmailAddressException    When the account has no mail address.
+     * @throws TwoFactorCodeResendTooSoonException When the previous code to switch off is younger than allowed.
+     * @throws TooManyTwoFactorCodesException      When the account got the maximum number of codes this hour.
+     * @throws TwoFactorCodeNotSentException       When the mail with the code could not be sent.
+     */
+    public function sendDisableCode(TwoFactorSubject $subject): void
+    {
+        $setting = $this->findConfirmedSettingOf($subject);
+
+        if ($setting === null || $setting->getMethod() !== TwoFactorMethodType::EMAIL) {
+            throw new NoEmailTwoFactorMethodException();
+        }
+
+        $this->emailCodeService->sendCode($subject, TwoFactorPurpose::DISABLE);
     }
 
     /**
@@ -233,8 +256,8 @@ readonly class TwoFactorSetupService
      * @param TwoFactorSubject     $subject         The account.
      * @param TwoFactorUserSetting $setting         The confirmed setting of the account.
      * @param string               $code            The code as typed.
-     * @param TwoFactorPurpose     $mailCodePurpose For the method by mail: the purpose the mailed code must have (login
-     *                                              for a login and for disable, confirm_action for an action).
+     * @param TwoFactorPurpose     $mailCodePurpose For the method by mail: the purpose the mailed code must have
+     *                                              (login, disable, or confirm_action for an action).
      * @param string|null          $clientIp        At a login, the IP of the client; null for a signed-in account.
      * @param string|null          $mailCodeContext For the method by mail: what the mailed code must be bound to (the
      *                                              action it confirms), or null.

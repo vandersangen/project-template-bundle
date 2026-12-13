@@ -20,11 +20,13 @@ niet mee.
   (`{ownerType: user|super_admin, identifier}`: een super-admin zet de 2FA van een ander account uit, niet die van
   zichzelf), `POST /api/profile/2fa/confirm/start` en `/api/profile/2fa/confirm` met `TwoFactorConfirmationService`
   (een actie bevestigen met de tweede factor: een eenmalig bewijs van 5 minuten, te controleren met
-  `assertConfirmed()`; een gemailde code geldt alleen voor de actie uit `confirm/start`), en `bundle:super-admin:change-email <huidig> <nieuw>`. De inlogcodemail zegt "Was jij dit
-  niet? Verander dan je wachtwoord: …", met een link als `two_factor.email_code.password_reset_url` (en voor
-  super-admins `super_admin_password_reset_url`) is ingesteld. De 2FA-gegevens staan in `two_factor_method_types` (uit
-  master data, `cid` `totp`/`email`), `two_factor_user_settings`, `two_factor_backup_codes`, `two_factor_codes` en
-  `two_factor_used_confirmations`.
+  `assertConfirmed()`; een gemailde code geldt alleen voor de actie uit `confirm/start`), en
+  `bundle:super-admin:change-email <huidig> <nieuw>`. `/api/profile/2fa/email/code` mailt een code met het eigen doel
+  `disable` (`TwoFactorSetupService::sendDisableCode()`); een inlogcode zet 2FA niet uit. Elk doel heeft een eigen
+  onderwerp. Alleen de inlogcodemail zegt "Was jij dit niet? Verander dan je wachtwoord: …", met een link als
+  `two_factor.email_code.password_reset_url` (en voor super-admins `super_admin_password_reset_url`) is ingesteld. De
+  2FA-gegevens staan in `two_factor_method_types` (uit master data, `cid` `totp`/`email`), `two_factor_user_settings`,
+  `two_factor_backup_codes`, `two_factor_codes` en `two_factor_used_confirmations`.
   - **Breaking, lees dit vóór het updaten:**
     - **Versie:** pin `^1.0` in plaats van `^0.9` (zie boven).
     - **Nieuwe vereiste dependencies:** `symfony/clock` (`^7.4 || ^8.0`), `symfony/rate-limiter` (`7.4.*`) en
@@ -60,9 +62,10 @@ niet mee.
       code (`two_factor.verify_limit`). Bij inloggen telt dat per account en IP-adres (IPv6 per /64), zodat een
       aanvaller met het wachtwoord de eigenaar op een ander adres niet buitensluit, en daarnaast per account van alle
       adressen samen (`two_factor.verify_limit_per_account`, standaard 30 per uur); stel `framework.trusted_proxies`
-      goed in, zodat `X-Forwarded-For` het adres niet vervalst. Ingelogd (`disable`, `confirm`) telt per account. `AuthService::verifyTwoFactor()` kreeg daarvoor een optioneel
-      derde argument `$clientIp`. Een frontend die daar alleen 400/401 verwacht, moet 429 tonen. Een eigen login vangt
-      `TooManyTwoFactorAttemptsException` (`retryAfterSeconds`) af. De tellingen staan in `cache.app`.
+      goed in, zodat `X-Forwarded-For` het adres niet vervalst. Ingelogd (`disable`, `confirm`) telt per account.
+      `AuthService::verifyTwoFactor()` kreeg daarvoor een optioneel derde argument `$clientIp`. Een frontend die daar
+      alleen 400/401 verwacht, moet 429 tonen. Een eigen login vangt `TooManyTwoFactorAttemptsException`
+      (`retryAfterSeconds`) af. De tellingen staan in `cache.app`.
     - **Een TOTP-code werkt één keer**, ook binnen zijn tijdvenster: de tijdstap van de laatst geaccepteerde code staat
       in `two_factor_user_settings.last_totp_step` en wordt met één voorwaardelijke `UPDATE` geclaimd; een code van
       die stap of een eerdere wordt daarna geweigerd (inloggen, `disable`, `confirm` en het bevestigen van het

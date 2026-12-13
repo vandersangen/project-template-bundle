@@ -81,8 +81,9 @@ class DefaultTwoFactorCodeMailRendererTest extends TestCase
      */
     public static function otherPurposes(): iterable
     {
-        yield 'setup' => [TwoFactorPurpose::SETUP, 'Je inlogcode'];
+        yield 'setup' => [TwoFactorPurpose::SETUP, 'Je code om tweestapsverificatie in te stellen'];
         yield 'confirm action' => [TwoFactorPurpose::CONFIRM_ACTION, 'Je bevestigingscode'];
+        yield 'disable' => [TwoFactorPurpose::DISABLE, 'Je code om tweestapsverificatie uit te zetten'];
     }
 
     #[DataProvider('otherPurposes')]
@@ -91,6 +92,7 @@ class DefaultTwoFactorCodeMailRendererTest extends TestCase
         $mail = $this->renderer()->render($this->user(), $purpose, '482913', 10);
 
         $this->assertSame($subject, $mail->subject);
+        $this->assertStringContainsString(sprintf('<title>%s</title>', $subject), $mail->html);
         $this->assertStringNotContainsString(self::NOT_YOU, $mail->html);
         $this->assertStringNotContainsString('<a ', $mail->html);
         $this->assertStringContainsString('482913', $mail->html);

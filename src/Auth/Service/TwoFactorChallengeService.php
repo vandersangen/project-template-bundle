@@ -96,9 +96,12 @@ class TwoFactorChallengeService
      */
     private function ttlSecondsOf(TwoFactorPurpose $purpose): int
     {
-        // A confirmation of an action has no challenge (the account is signed in); it gets the shortest life anyway.
+        // Confirming an action and switching off have no challenge (the account is signed in); they get the shortest
+        // life anyway.
         return match ($purpose) {
-            TwoFactorPurpose::LOGIN, TwoFactorPurpose::CONFIRM_ACTION => self::LOGIN_TTL_SECONDS,
+            TwoFactorPurpose::LOGIN,
+            TwoFactorPurpose::CONFIRM_ACTION,
+            TwoFactorPurpose::DISABLE => self::LOGIN_TTL_SECONDS,
             TwoFactorPurpose::SETUP => self::SETUP_TTL_SECONDS,
         };
     }

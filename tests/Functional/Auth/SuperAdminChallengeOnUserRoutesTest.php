@@ -152,7 +152,7 @@ class SuperAdminChallengeOnUserRoutesTest extends WebTestCase
         $html = null;
 
         foreach (self::getMailerMessages() as $message) {
-            if ($message instanceof Email && $message->getSubject() === 'Je inlogcode') {
+            if ($message instanceof Email && str_contains((string) $message->getHtmlBody(), 'class="code"')) {
                 $html = (string) $message->getHtmlBody();
             }
         }

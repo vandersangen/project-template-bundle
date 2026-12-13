@@ -10,6 +10,8 @@ use LogicException;
 use OTPHP\TOTP;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Email;
@@ -83,6 +85,7 @@ class TwoFactorSetupServiceTest extends KernelTestCase
         $this->clock = new MockClock('2026-12-12 10:00:00');
         $this->attemptLimiterService = new TwoFactorAttemptLimiterService(
             new ArrayAdapter(),
+            new LockFactory(new InMemoryStore()),
             ['limit' => 5, 'interval' => '5 minutes'],
         );
 

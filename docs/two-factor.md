@@ -117,8 +117,17 @@ adres, of van het ingelogde account) op nul. Een challenge die niet klopt telt n
 Bevestigen van het instellen (`setup/confirm`, `enable`) telt niet mee: de mailcode heeft daar zijn eigen
 `max_attempts`, en een TOTP-code raden bij het instellen levert niets op.
 
-De tellingen staan in de applicatiecache (`cache.app`); met Redis delen alle servers ze. Zonder lock kunnen gelijktijdige
-verzoeken samen iets over de grens gaan.
+De tellingen staan in de applicatiecache (`cache.app`); met Redis delen alle servers ze. Een telling wordt gelezen en
+geschreven onder een lock (symfony/lock, de `lock.factory` van het project uit `framework.lock`), zodat gelijktijdige
+verzoeken niet samen over de grens gaan. Standaard is dat een lock op deze server (`semaphore` of `flock`). **Een
+project met meerdere servers of pods stelt een gedeelde lock-store in**, anders geldt de lock per server:
+
+```yaml
+framework:
+    lock: '%env(LOCK_DSN)%'   # bv. redis://redis:6379 of de DBAL-verbinding (doctrine://default)
+```
+
+Zonder `lock.factory` (lock uitgezet) neemt de bundle een lock op een lokaal bestand.
 
 ## De resolver
 

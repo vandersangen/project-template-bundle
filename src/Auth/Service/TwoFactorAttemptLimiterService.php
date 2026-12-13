@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use Psr\Cache\CacheItemPoolInterface;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\FlockStore;
 use Symfony\Component\RateLimiter\LimiterInterface;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\CacheStorage;
@@ -19,6 +21,10 @@ use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
  * A login (not signed in yet) counts per account and client IP: someone who knows the password and guesses codes from
  * one address uses up the attempts of that address only, so the owner still signs in from another. A signed-in
  * account (switching two-factor off, confirming an action) counts per account, with no address.
+ *
+ * A count is read and written under a lock of the limiter, so parallel attempts cannot together pass the limit. The
+ * lock comes from the project's lock.factory (framework.lock); a project with more than one server (pods) configures a
+ * shared lock store there, such as Redis or the database, or the lock holds per server only.
  */
 final readonly class TwoFactorAttemptLimiterService
 {
@@ -27,11 +33,13 @@ final readonly class TwoFactorAttemptLimiterService
     private RateLimiterFactory $limiterFactory;
 
     /**
-     * @param CacheItemPoolInterface             $cache       Holds the counts; the application cache, so every
-     *                                                        server of the project shares them.
+     * @param CacheItemPoolInterface              $cache       Holds the counts; the application cache, so every
+     *                                                         server of the project shares them.
+     * @param LockFactory|null                    $lockFactory The lock factory of the project; without one a lock on
+     *                                                         a local file, which holds on this server only.
      * @param array{limit: int, interval: string} $verifyLimit The configured limit and its interval.
      */
-    public function __construct(CacheItemPoolInterface $cache, array $verifyLimit)
+    public function __construct(CacheItemPoolInterface $cache, ?LockFactory $lockFactory, array $verifyLimit)
     {
         $this->limiterFactory = new RateLimiterFactory(
             [
@@ -41,6 +49,7 @@ final readonly class TwoFactorAttemptLimiterService
                 'interval' => $verifyLimit['interval'],
             ],
             new CacheStorage($cache),
+            $lockFactory ?? new LockFactory(new FlockStore()),
         );
     }
 

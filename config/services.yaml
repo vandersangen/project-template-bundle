@@ -102,10 +102,12 @@ services:
             $methods: '%project_template.two_factor.methods%'
             $emailCode: '%project_template.two_factor.email_code%'
 
-    # The attempts at a second factor per account, counted in the application cache.
+    # The attempts at a second factor, counted in the application cache under a lock of the project's lock factory
+    # (framework.lock; with several servers a shared store such as Redis or the database).
     VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorAttemptLimiterService:
         arguments:
             $cache: '@cache.app'
+            $lockFactory: '@?lock.factory'
             $verifyLimit: '%project_template.two_factor.verify_limit%'
 
     # Auth-mail sender: default = render + send locally. A consuming project can

@@ -27,8 +27,11 @@ niet mee.
   `two_factor_used_confirmations`.
   - **Breaking, lees dit vóór het updaten:**
     - **Versie:** pin `^1.0` in plaats van `^0.9` (zie boven).
-    - **Nieuwe vereiste dependencies:** `symfony/clock` (`^7.4 || ^8.0`) en `symfony/rate-limiter` (`7.4.*`), in
-      `composer.json`; die komen bij elke consumer mee bij `composer update`.
+    - **Nieuwe vereiste dependencies:** `symfony/clock` (`^7.4 || ^8.0`), `symfony/rate-limiter` (`7.4.*`) en
+      `symfony/lock` (`7.4.*`), in `composer.json`; die komen bij elke consumer mee bij `composer update`. Met
+      symfony/lock zet FrameworkBundle `framework.lock` aan (standaard een lock per server); een project met meerdere
+      servers of pods stelt een gedeelde lock-store in (`framework.lock: redis://…` of `doctrine://default`), want de
+      pogingenteller van `verify_limit` telt onder die lock.
     - **Super-admins loggen in met een e-mailadres.** `super_admin_users.username` heet `email`;
       `SuperAdminUser::getUsername()`/`setUsername()` en `SuperAdminUserRepository::findByUsername()` zijn vervangen
       door `getEmail()`/`setEmail()` en `findByEmail()`. `bundle:super-admin:create` vraagt een e-mailadres (de optie

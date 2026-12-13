@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\SharedLockInterface;
+use Symfony\Component\Lock\Store\InMemoryStore;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
 use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
 use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorAttemptLimiterService;
@@ -44,7 +49,47 @@ class TwoFactorAttemptLimiterServiceTest extends TestCase
 
     private function service(int $limit = 3): TwoFactorAttemptLimiterService
     {
-        return new TwoFactorAttemptLimiterService(new ArrayAdapter(), ['limit' => $limit, 'interval' => '5 minutes']);
+        return new TwoFactorAttemptLimiterService(
+            new ArrayAdapter(),
+            new LockFactory(new InMemoryStore()),
+            ['limit' => $limit, 'interval' => '5 minutes'],
+        );
+    }
+
+    public function testEveryAttemptIsCountedUnderALockOfTheLimiter(): void
+    {
+        $lockFactory = $this->createMock(LockFactory::class);
+        $lockFactory->expects($this->once())
+            ->method('createLock')
+            ->willReturnCallback(self::inMemoryLock(...));
+        $service = new TwoFactorAttemptLimiterService(
+            new ArrayAdapter(),
+            $lockFactory,
+            ['limit' => 3, 'interval' => '5 minutes'],
+        );
+
+        $service->claimAttemptOf($this->subject(TwoFactorOwnerType::USER, 1));
+    }
+
+    public function testWithoutALockFactoryOfTheProjectAnAttemptIsStillCountedUnderALock(): void
+    {
+        $service = new TwoFactorAttemptLimiterService(
+            new ArrayAdapter(),
+            null,
+            ['limit' => 3, 'interval' => '5 minutes'],
+        );
+        $limiterFactory = (new ReflectionProperty(TwoFactorAttemptLimiterService::class, 'limiterFactory'))
+            ->getValue($service);
+
+        self::assertInstanceOf(
+            LockFactory::class,
+            (new ReflectionProperty(RateLimiterFactory::class, 'lockFactory'))->getValue($limiterFactory),
+        );
+    }
+
+    private static function inMemoryLock(string $resource): SharedLockInterface
+    {
+        return (new LockFactory(new InMemoryStore()))->createLock($resource);
     }
 
     public function testAttemptsUpToTheLimitPassAndTheNextIsRefusedWithAWait(): void

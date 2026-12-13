@@ -73,7 +73,7 @@ niet mee.
       die meteen na het inloggen nog een TOTP-code vraagt, wacht op de volgende code in de app. Nieuw:
       `TotpService::findTimeStepOfCode()` en `TwoFactorUserSettingRepository::claimTotpTimeStepOnce()`; `TotpService`
       kreeg een optionele `ClockInterface` (standaard de systeemklok). `TotpService::verifyCode()` blijft, maar houdt
-      geen gebruik bij.
+      geen gebruik bij en is deprecated (zie onder).
     - **Welke methodes een account kan instellen, bepaalt de config** (`two_factor.methods`, standaard beide, en per
       gebruikerstype `user_types.<type>.methods`). Instellen van een methode die niet mag, geeft 403 (`This two-factor
       method is not available for this account`, `TwoFactorMethodNotAllowedException`) op `/api/auth/2fa/setup`,
@@ -144,6 +144,10 @@ niet mee.
     met `TwoFactorLoginService` (`docs/two-factor.md`).
   - Modus `required`: een account zonder bevestigde methode (na uitzetten of reset) krijgt van `JwtRefreshListener` geen
     nieuw `X-Auth-Token` meer; het lopende token loopt af en de volgende login vraagt eerst een methode.
+- **Deprecated:** `TotpService::verifyCode()` (verdwijnt in 2.0). Een code die ermee gecontroleerd is, kan opnieuw
+  gebruikt worden: de methode claimt de tijdstap niet. Gebruik `TotpService::findTimeStepOfCode()` en claim de stap met
+  `TwoFactorUserSettingRepository::claimTotpTimeStepOnce()`, of laat `TwoFactorSetupService::verifySecondFactor()` de
+  tweede factor controleren. De bundle roept `verifyCode()` zelf niet meer aan.
 
 ## [0.9.1] - 2026-11-12
 

@@ -6,6 +6,7 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
 use OTPHP\TOTP;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use Symfony\Component\Clock\MockClock;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
@@ -35,6 +36,18 @@ class TotpServiceTest extends TestCase
         $this->assertStringStartsWith('otpauth://totp/', $uri);
         $this->assertStringContainsString('Qonnecthub', $uri);
         $this->assertStringContainsString(rawurlencode('user@qonnecthub.nl'), $uri);
+    }
+
+    /**
+     * The method verifyCode() existed in 0.9 but does not claim a code, so a code checked with it can be used again;
+     * it stays for projects that call it, marked deprecated with the way to go instead.
+     */
+    public function testVerifyCodeIsDeprecatedInFavourOfClaimingTheTimeStep(): void
+    {
+        $docComment = (string) (new ReflectionMethod(TotpService::class, 'verifyCode'))->getDocComment();
+
+        $this->assertMatchesRegularExpression('/@deprecated .*findTimeStepOfCode\(\)/s', $docComment);
+        $this->assertStringContainsString('claimTotpTimeStepOnce()', $docComment);
     }
 
     public function testVerifyAcceptsCurrentCode(): void

@@ -71,6 +71,11 @@ class TotpService
      * @param string $code   The code as typed.
      *
      * @return bool Whether the code belongs to the current period or the one before or after it.
+     *
+     * @deprecated Since 1.0, to be removed in 2.0: a code checked with it can be used again (no replay protection).
+     *             Use findTimeStepOfCode() and claim the step with
+     *             TwoFactorUserSettingRepository::claimTotpTimeStepOnce(), or let
+     *             TwoFactorSetupService::verifySecondFactor() check the second factor.
      */
     public function verifyCode(string $secret, #[SensitiveParameter] string $code): bool
     {

@@ -4,14 +4,31 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Auth\Controller;
 
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorChallengeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\InvalidTwoFactorCodeException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoEmailTwoFactorMethodException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorEmailAddressException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorAttemptsException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TooManyTwoFactorCodesException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorAlreadyEnabledException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeNotSentException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorCodeResendTooSoonException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorMethodNotAllowedException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorNotAvailableException;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\TwoFactorSetupNotStartedException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 
 class AuthController extends AbstractController
 {
+    use TwoFactorErrorResponseTrait;
+
     public function __construct(
         private readonly AuthService $authService
     ) {
@@ -29,7 +46,11 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'Email and password are required'], 400);
         }
 
-        $result = $this->authService->login($email, $password);
+        try {
+            $result = $this->authService->login($email, $password);
+        } catch (NoTwoFactorMethodAvailableException) {
+            return $this->noMethodAvailableResponse();
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Invalid credentials'], 401);
@@ -50,12 +71,120 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'Challenge and code are required'], 400);
         }
 
-        $result = $this->authService->verifyTwoFactor($challenge, (string) $code);
+        try {
+            $result = $this->authService->verifyTwoFactor($challenge, (string) $code, $request->getClientIp());
+        } catch (TooManyTwoFactorAttemptsException $exception) {
+            return $this->tooManyAttemptsResponse($exception);
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Invalid or expired code'], 401);
         }
 
+        return $this->json($result);
+    }
+
+    #[Route('/api/auth/2fa/resend', name: 'auth_2fa_resend', methods: ['POST'])]
+    public function resendTwoFactorCode(Request $request): Response
+    {
+        $challenge = (string) ($this->decode($request)['challenge'] ?? '');
+
+        if ($challenge === '') {
+            return $this->json(['error' => 'Challenge is required'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $this->authService->resendTwoFactorCode($challenge);
+        } catch (InvalidTwoFactorChallengeException) {
+            return $this->invalidChallengeResponse();
+        } catch (NoEmailTwoFactorMethodException) {
+            return $this->noEmailMethodResponse();
+        } catch (
+            NoTwoFactorEmailAddressException
+            | TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | TwoFactorCodeNotSentException $exception
+        ) {
+            return $this->codeMailErrorResponse($exception);
+        }
+
+        return new Response(null, Response::HTTP_NO_CONTENT);
+    }
+
+    #[Route('/api/auth/2fa/setup', name: 'auth_2fa_setup', methods: ['POST'])]
+    public function startTwoFactorSetup(Request $request): JsonResponse
+    {
+        $data = $this->decode($request);
+        $challenge = (string) ($data['challenge'] ?? '');
+
+        if ($challenge === '') {
+            return $this->json(['error' => 'Challenge is required'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $method = TwoFactorMethodType::tryFrom((string) ($data['method'] ?? ''));
+
+        if ($method === null) {
+            return $this->json(['error' => 'Method must be totp or email'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $start = $this->authService->startTwoFactorSetup($challenge, $method);
+        } catch (InvalidTwoFactorChallengeException) {
+            return $this->invalidChallengeResponse();
+        } catch (TwoFactorNotAvailableException) {
+            return $this->notAvailableResponse();
+        } catch (TwoFactorMethodNotAllowedException) {
+            return $this->methodNotAllowedResponse();
+        } catch (TwoFactorAlreadyEnabledException) {
+            return $this->alreadyEnabledResponse();
+        } catch (
+            NoTwoFactorEmailAddressException
+            | TwoFactorCodeResendTooSoonException
+            | TooManyTwoFactorCodesException
+            | TwoFactorCodeNotSentException $exception
+        ) {
+            return $this->codeMailErrorResponse($exception);
+        }
+
+        if ($start->secret === null) {
+            return $this->json(['method' => $start->method->value]);
+        }
+
+        return $this->json([
+            'method' => $start->method->value,
+            'secret' => $start->secret,
+            'otpauthUri' => $start->otpauthUri,
+        ]);
+    }
+
+    #[Route('/api/auth/2fa/setup/confirm', name: 'auth_2fa_setup_confirm', methods: ['POST'])]
+    public function confirmTwoFactorSetup(Request $request): JsonResponse
+    {
+        $data = $this->decode($request);
+        $challenge = (string) ($data['challenge'] ?? '');
+        $code = (string) ($data['code'] ?? '');
+
+        if ($challenge === '' || $code === '') {
+            return $this->json(['error' => 'Challenge and code are required'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $result = $this->authService->confirmTwoFactorSetup($challenge, $code);
+        } catch (InvalidTwoFactorChallengeException) {
+            return $this->invalidChallengeResponse();
+        } catch (InvalidTwoFactorCodeException) {
+            return $this->json(['error' => 'Invalid or expired code'], Response::HTTP_UNAUTHORIZED);
+        } catch (TwoFactorSetupNotStartedException) {
+            return $this->json(['error' => 'Start setup before confirming'], Response::HTTP_BAD_REQUEST);
+        } catch (TwoFactorAlreadyEnabledException) {
+            return $this->alreadyEnabledResponse();
+        }
+
+        if ($result === null) {
+            return $this->invalidChallengeResponse();
+        }
+
+        // Backup codes are returned exactly once; the plaintext is never stored.
         return $this->json($result);
     }
 
@@ -73,7 +202,11 @@ class AuthController extends AbstractController
             return $this->json(['error' => 'All fields are required'], 400);
         }
 
-        $result = $this->authService->register($email, $password, $firstName, $lastName);
+        try {
+            $result = $this->authService->register($email, $password, $firstName, $lastName);
+        } catch (NoTwoFactorMethodAvailableException) {
+            return $this->noMethodAvailableResponse();
+        }
 
         if (!$result) {
             return $this->json(['error' => 'Email already exists'], 409);
@@ -115,5 +248,20 @@ class AuthController extends AbstractController
         }
 
         return $this->json(['message' => 'Password has been reset successfully']);
+    }
+
+    private function invalidChallengeResponse(): JsonResponse
+    {
+        return $this->json(['error' => 'Invalid or expired challenge'], Response::HTTP_UNAUTHORIZED);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decode(Request $request): array
+    {
+        $data = json_decode($request->getContent(), true);
+
+        return is_array($data) ? $data : [];
     }
 }

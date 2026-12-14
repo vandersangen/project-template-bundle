@@ -12,7 +12,7 @@ Invoice (numbering/VAT/PDF), Tenant, SuperAdmin and Shopify modules.
 ## Releases & branches — IMPORTANT
 
 - `main` is the release branch. A **git tag (e.g. `0.8.9`) publishes to Packagist immediately**,
-  and consumers pin `^0.8` — every tag reaches all consumers on their next `composer update`.
+  and consumers pin `^1.0` — every tag reaches all consumers on their next `composer update`.
 - Only tag a commit after CI is green on it. Never push a tag without explicit approval from Lars.
 - Update `CHANGELOG.md` with every release.
 - Consumers deploy from different branches: payment-api from `development`, qonnecthub from `develop`.

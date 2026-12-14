@@ -34,6 +34,10 @@ services:
             - '../src/FeatureFlag/Attribute/'
             - '../src/FeatureFlag/DependencyInjection/'
             - '../src/FeatureFlag/Exception/'
+            - '../src/Auth/Entity/'
+            - '../src/Auth/Enum/'
+            - '../src/Auth/Result/'
+            - '../src/Auth/Exception/'
 
     # Controllers
     VanDerSangen\ProjectTemplateBundle\Api\Controller\:
@@ -44,11 +48,10 @@ services:
         resource: '../src/Auth/Controller/'
         tags: ['controller.service_arguments']
 
-    # 2FA controller needs the configured issuer name for provisioning URIs
-    VanDerSangen\ProjectTemplateBundle\Auth\Controller\TwoFactorController:
+    # 2FA setup needs the configured issuer name for provisioning URIs
+    VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorSetupService:
         arguments:
             $issuer: '%project_template.two_factor.issuer%'
-        tags: ['controller.service_arguments']
 
     VanDerSangen\ProjectTemplateBundle\User\Controller\:
         resource: '../src/User/Controller/'
@@ -85,12 +88,44 @@ services:
     VanDerSangen\ProjectTemplateBundle\Mail\Service\MailService:
         arguments:
             $senderEmail: '%project_template.mailer_sender%'
+            # The transports themselves, not MailerInterface: sendNow() must not go through a Messenger routing.
+            $transport: '@mailer.transports'
+
+    # Two-factor: which user type an account is, and the policy per type. A project overrides the resolver by
+    # aliasing the interface to its own implementation.
+    VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorUserTypeResolverInterface:
+        alias: VanDerSangen\ProjectTemplateBundle\Auth\Service\DefaultTwoFactorUserTypeResolver
+
+    VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorPolicyService:
+        arguments:
+            $userTypes: '%project_template.two_factor.user_types%'
+            $methods: '%project_template.two_factor.methods%'
+            $emailCode: '%project_template.two_factor.email_code%'
+
+    # The attempts at a second factor, counted in the application cache under a lock of the project's lock factory
+    # (framework.lock; with several servers a shared store such as Redis or the database).
+    VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorAttemptLimiterService:
+        arguments:
+            $cache: '@cache.app'
+            $lockFactory: '@?lock.factory'
+            $verifyLimit: '%project_template.two_factor.verify_limit%'
+            $verifyLimitPerAccount: '%project_template.two_factor.verify_limit_per_account%'
 
     # Auth-mail sender: default = render + send locally. A consuming project can
     # alias this interface to its own implementation (e.g. send via a central
     # branded mail service) to override.
     VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface:
         alias: VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultAuthMailSender
+
+    # The mail with a two-factor code. A project aliases this interface to its own renderer for its own copy and brand.
+    VanDerSangen\ProjectTemplateBundle\Auth\Mail\TwoFactorCodeMailRendererInterface:
+        alias: VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer
+
+    VanDerSangen\ProjectTemplateBundle\Auth\Mail\DefaultTwoFactorCodeMailRenderer:
+        arguments:
+            $passwordResetUrl: '%project_template.two_factor.email_code.password_reset_url%'
+            $superAdminPasswordResetUrl: '%project_template.two_factor.email_code.super_admin_password_reset_url%'
+
     # Queue Module Services
     VanDerSangen\ProjectTemplateBundle\Queue\Service\QueueService:
         arguments:

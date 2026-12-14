@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\DependencyInjection;
 
+use DateMalformedStringException;
+use DateTimeImmutable;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
 class Configuration implements ConfigurationInterface
 {
+    private const array TWO_FACTOR_METHODS = ['totp', 'email'];
+
     public function getConfigTreeBuilder(): TreeBuilder
     {
         $treeBuilder = new TreeBuilder('project_template');
@@ -91,11 +95,116 @@ class Configuration implements ConfigurationInterface
                         ->defaultValue('App')
                         ->info('Issuer name shown in the authenticator app for TOTP two-factor entries')
                     ->end()
+                    ->arrayNode('methods')
+                        ->info('The two-factor methods an account can set up: totp, email or both.')
+                        ->performNoDeepMerging()
+                        ->requiresAtLeastOneElement()
+                        ->defaultValue(self::TWO_FACTOR_METHODS)
+                        ->enumPrototype()
+                            ->values(self::TWO_FACTOR_METHODS)
+                        ->end()
+                    ->end()
+                    ->arrayNode('user_types')
+                        ->info('Kinds of user and their two-factor mode. Key: a-z, then up to 19 of a-z, 0-9, _.')
+                        ->useAttributeAsKey('key')
+                        ->normalizeKeys(false)
+                        ->defaultValue(['default' => ['mode' => 'optional']])
+                        ->arrayPrototype()
+                            ->children()
+                                ->enumNode('mode')
+                                    ->values(['off', 'optional', 'required'])
+                                    ->isRequired()
+                                ->end()
+                                ->arrayNode('methods')
+                                    ->info('The methods of this user type instead of two_factor.methods; empty: those.')
+                                    ->performNoDeepMerging()
+                                    ->requiresAtLeastOneElement()
+                                    ->enumPrototype()
+                                        ->values(self::TWO_FACTOR_METHODS)
+                                    ->end()
+                                ->end()
+                            ->end()
+                        ->end()
+                        ->validate()
+                            ->ifTrue(self::hasInvalidAudienceKey(...))
+                            ->thenInvalid('A user type key is a-z, then up to 19 of a-z, 0-9 and _: %s')
+                        ->end()
+                    ->end()
+                    ->arrayNode('email_code')
+                        ->addDefaultsIfNotSet()
+                        ->children()
+                            // At most 9: a backup code is 10 hex characters, and a 10-digit one must not pass for a
+                            // mail code.
+                            ->integerNode('length')->defaultValue(6)->min(6)->max(9)->end()
+                            ->integerNode('valid_minutes')->defaultValue(10)->min(1)->end()
+                            ->integerNode('max_attempts')->defaultValue(5)->min(1)->end()
+                            ->integerNode('resend_after_seconds')->defaultValue(60)->min(0)->end()
+                            ->integerNode('max_per_hour')->defaultValue(5)->min(1)->end()
+                            ->scalarNode('password_reset_url')
+                                ->info('Linked from the login code mail of a user who did not sign in; null: no link.')
+                                ->defaultNull()
+                            ->end()
+                            ->scalarNode('super_admin_password_reset_url')
+                                ->info('As password_reset_url, for a super admin; null: no link for a super admin.')
+                                ->defaultNull()
+                            ->end()
+                        ->end()
+                    ->end()
+                    ->arrayNode('verify_limit')
+                        ->info('Attempts at a second factor: per account and IP at login, else per account.')
+                        ->addDefaultsIfNotSet()
+                        ->children()
+                            ->integerNode('limit')->defaultValue(5)->min(1)->end()
+                            ->scalarNode('interval')
+                                ->defaultValue('5 minutes')
+                                ->validate()
+                                    ->ifTrue(self::isInvalidInterval(...))
+                                    ->thenInvalid('The interval is a time span such as "5 minutes": %s')
+                                ->end()
+                            ->end()
+                        ->end()
+                    ->end()
+                    ->arrayNode('verify_limit_per_account')
+                        ->info('Attempts at a second factor at login per account, of all addresses together.')
+                        ->addDefaultsIfNotSet()
+                        ->children()
+                            ->integerNode('limit')->defaultValue(30)->min(1)->end()
+                            ->scalarNode('interval')
+                                ->defaultValue('1 hour')
+                                ->validate()
+                                    ->ifTrue(self::isInvalidInterval(...))
+                                    ->thenInvalid('The interval is a time span such as "1 hour": %s')
+                                ->end()
+                            ->end()
+                        ->end()
+                    ->end()
                 ->end()
             ->end()
             ->end();
 
         return $treeBuilder;
+    }
+
+    /**
+     * @param mixed $interval The interval as configured.
+     *
+     * @return bool Whether the interval is not a time span of at least a second, as the rate limiter reads it.
+     */
+    private static function isInvalidInterval(mixed $interval): bool
+    {
+        if (!is_string($interval) || $interval === '') {
+            return true;
+        }
+
+        $start = new DateTimeImmutable('@0');
+
+        try {
+            $end = $start->modify(sprintf('+%s', $interval));
+        } catch (DateMalformedStringException) {
+            return true;
+        }
+
+        return $end->getTimestamp() <= $start->getTimestamp();
     }
 
     /**

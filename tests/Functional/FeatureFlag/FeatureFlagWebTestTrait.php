@@ -74,9 +74,9 @@ trait FeatureFlagWebTestTrait
 
     private function createSuperAdmin(): string
     {
-        $username = 'flag-admin-' . uniqid();
+        $username = sprintf('flag-admin-%s@example.com', uniqid());
         $superAdmin = new SuperAdminUser();
-        $superAdmin->setUsername($username);
+        $superAdmin->setEmail($username);
         $superAdmin->setPassword('not-used');
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
         $entityManager->persist($superAdmin);

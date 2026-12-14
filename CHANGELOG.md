@@ -1,9 +1,139 @@
 # Changelog
 
-Alle noemenswaardige wijzigingen per release. Consumers pinnen `^0.8`; elke tag bereikt
+Alle noemenswaardige wijzigingen per release. Consumers pinnen `^1.0`; elke tag bereikt
 alle consumers bij hun eerstvolgende `composer update`.
 
 ## [Unreleased]
+
+Dit wordt **1.0.0** (nog niet getagd): een nieuwe major-versie, omdat de punten onder "Breaking" werk vragen in elk
+project. Zet in de eigen `composer.json` `vandersangen/project-template-bundle` op `^1.0`; met `^0.9` komt deze versie
+niet mee.
+
+- **Tweestapsverificatie: een code per mail, een modus per gebruikerstype en verplichte setup (`docs/two-factor.md`).**
+  Naast een authenticator-app kan een gebruiker of super-admin een code per mail gebruiken. Per gebruikerstype staat
+  2FA `off`, `optional` of `required` (config `project_template.two_factor`, standaard één type `default` met
+  `optional`). Welke methodes ingesteld kunnen worden zegt `two_factor.methods` (standaard `totp` en `email`), per
+  gebruikerstype te vervangen met `user_types.<type>.methods`. Een resolver (`TwoFactorUserTypeResolverInterface`) zegt
+  bij welk type een account hoort, een renderer (`TwoFactorCodeMailRendererInterface`) maakt de mail. Nieuw:
+  `MailService::sendNow()`, de routes `/api/auth/2fa/{resend,setup,setup/confirm}`,
+  `/api/profile/2fa/email/{setup,enable,code}`, `POST /api/super-admin/two-factor/reset`
+  (`{ownerType: user|super_admin, identifier}`: een super-admin zet de 2FA van een ander account uit, niet die van
+  zichzelf), `POST /api/profile/2fa/confirm/start` en `/api/profile/2fa/confirm` met `TwoFactorConfirmationService`
+  (een actie bevestigen met de tweede factor: een eenmalig bewijs van 5 minuten, te controleren met
+  `assertConfirmed()`; een gemailde code geldt alleen voor de actie uit `confirm/start`), en
+  `bundle:super-admin:change-email <huidig> <nieuw>`. `/api/profile/2fa/email/code` mailt een code met het eigen doel
+  `disable` (`TwoFactorSetupService::sendDisableCode()`); een inlogcode zet 2FA niet uit. Elk doel heeft een eigen
+  onderwerp. Alleen de inlogcodemail zegt "Was jij dit niet? Verander dan je wachtwoord: …", met een link als
+  `two_factor.email_code.password_reset_url` (en voor super-admins `super_admin_password_reset_url`) is ingesteld. De
+  2FA-gegevens staan in `two_factor_method_types` (uit master data, `cid` `totp`/`email`), `two_factor_user_settings`,
+  `two_factor_backup_codes`, `two_factor_codes` en `two_factor_used_confirmations`.
+  - **Breaking, lees dit vóór het updaten:**
+    - **Versie:** pin `^1.0` in plaats van `^0.9` (zie boven).
+    - **Nieuwe vereiste dependencies:** `symfony/clock` (`^7.4 || ^8.0`), `symfony/rate-limiter` (`7.4.*`) en
+      `symfony/lock` (`7.4.*`), in `composer.json`; die komen bij elke consumer mee bij `composer update`. Met
+      symfony/lock zet FrameworkBundle `framework.lock` aan (standaard een lock per server); een project met meerdere
+      servers of pods stelt een gedeelde lock-store in (`framework.lock: redis://…` of `doctrine://default`), want de
+      pogingenteller van `verify_limit` telt onder die lock.
+    - **Super-admins loggen in met een e-mailadres.** `super_admin_users.username` heet `email`;
+      `SuperAdminUser::getUsername()`/`setUsername()` en `SuperAdminUserRepository::findByUsername()` zijn vervangen
+      door `getEmail()`/`setEmail()` en `findByEmail()`. `bundle:super-admin:create` vraagt een e-mailadres (de optie
+      `--email` is weg), en het formulier van `/super-admin/login` vraagt een e-mailadres. Stappen per project:
+      1. Update de bundle, maar migreer nog niet.
+      2. Zet per super-admin wiens gebruikersnaam geen e-mailadres is:
+         `bin/console bundle:super-admin:change-email <gebruikersnaam> <e-mailadres>`. Het commando werkt vóór en na
+         de migratie. Doe je dat niet, dan stopt de migratie met een lijst van die super-admins (id en
+         gebruikersnaam) en wijzigt niets.
+      3. Migreer.
+      4. Zet in de eigen `security.yaml` bij de provider van `SuperAdminUser` `property: email` in plaats van
+         `property: username`, en laat een eigen superbeheer-login (zoals die van RENCO) op het e-mailadres inloggen.
+    - **Bestaande backup-codes vervallen.** Ze stonden als bcrypt-hashes in `users.totp_backup_codes` en zijn niet om
+      te zetten naar de keyed hashes van `two_factor_backup_codes`. Gebruikers met TOTP houden hun app, maar hebben
+      geen backup-codes meer tot ze 2FA uit- en weer aanzetten; meld dat aan je gebruikers.
+    - **De 2FA-gegevens staan niet meer op `User`.** De acht TOTP-methodes zijn weg: `isTotpEnabled`,
+      `setTotpEnabled`, `getTotpSecret`, `setTotpSecret`, `getTotpPendingSecret`, `setTotpPendingSecret`,
+      `getTotpBackupCodes`, `setTotpBackupCodes`. De kolommen `users.totp_*` zijn weg; de instelling staat in
+      `two_factor_user_settings` (`TwoFactorUserSettingRepository::findSettingOf()`), de soort methode via een FK in
+      `two_factor_method_types`, de backup-codes in `two_factor_backup_codes`.
+    - `TotpService::generateBackupCodes()` en `consumeBackupCode()` zijn weg; backup-codes gaan via
+      `TwoFactorBackupCodeService` (`replaceBackupCodesOf()`, `useBackupCode()`).
+    - **Pogingen begrensd: `POST /api/auth/2fa/verify` en `POST /api/profile/2fa/disable` kunnen `429` geven** (net als
+      het nieuwe `POST /api/profile/2fa/confirm`), met `Retry-After` en `{error: 'Too many attempts, try again later',
+      retryAfter}`: standaard na 5 pogingen in 5 minuten, TOTP-, mail- en backup-codes samen, en dan ook met de goede
+      code (`two_factor.verify_limit`). Bij inloggen telt dat per account en IP-adres (IPv6 per /64), zodat een
+      aanvaller met het wachtwoord de eigenaar op een ander adres niet buitensluit, en daarnaast per account van alle
+      adressen samen (`two_factor.verify_limit_per_account`, standaard 30 per uur); stel `framework.trusted_proxies`
+      goed in, zodat `X-Forwarded-For` het adres niet vervalst. Ingelogd (`disable`, `confirm`) telt per account.
+      `AuthService::verifyTwoFactor()` kreeg daarvoor een optioneel derde argument `$clientIp`. Een frontend die daar
+      alleen 400/401 verwacht, moet 429 tonen. Een eigen login vangt `TooManyTwoFactorAttemptsException`
+      (`retryAfterSeconds`) af. De tellingen staan in `cache.app`.
+    - **Een TOTP-code werkt één keer**, ook binnen zijn tijdvenster: de tijdstap van de laatst geaccepteerde code staat
+      in `two_factor_user_settings.last_totp_step` en wordt met één voorwaardelijke `UPDATE` geclaimd; een code van
+      die stap of een eerdere wordt daarna geweigerd (inloggen, `disable`, `confirm` en het bevestigen van het
+      instellen). Voorheen werkte de code waarmee iemand inlogde ook voor `disable`. Een frontend of een end-to-end-test
+      die meteen na het inloggen nog een TOTP-code vraagt, wacht op de volgende code in de app. Nieuw:
+      `TotpService::findTimeStepOfCode()` en `TwoFactorUserSettingRepository::claimTotpTimeStepOnce()`; `TotpService`
+      kreeg een optionele `ClockInterface` (standaard de systeemklok). `TotpService::verifyCode()` blijft, maar houdt
+      geen gebruik bij en is deprecated (zie onder).
+    - **Welke methodes een account kan instellen, bepaalt de config** (`two_factor.methods`, standaard beide, en per
+      gebruikerstype `user_types.<type>.methods`). Instellen van een methode die niet mag, geeft 403 (`This two-factor
+      method is not available for this account`, `TwoFactorMethodNotAllowedException`) op `/api/auth/2fa/setup`,
+      `/api/profile/2fa/setup` en `/api/profile/2fa/email/setup`; login en register bieden alleen toegestane methodes
+      aan. Een al bevestigde methode die niet meer is toegestaan, blijft werken bij inloggen en `disable`, maar kan
+      niet opnieuw ingesteld worden. Instellen bij modus `off` geeft ook 403.
+    - **Nieuwe config-sleutels** onder `project_template.two_factor`, alle met een standaard (`docs/two-factor.md`):
+      `methods`, `user_types.<type>.mode` (verplicht per type) en `user_types.<type>.methods`,
+      `verify_limit.limit` en `verify_limit.interval`, `verify_limit_per_account.limit` en `.interval`, en
+      `email_code.length`, `valid_minutes`, `max_attempts`, `resend_after_seconds`, `max_per_hour`,
+      `password_reset_url` en `super_admin_password_reset_url`. Een foute
+      waarde (een lege lijst `methods`, een onbekende methode, een ongeldige sleutel van een gebruikerstype, een
+      `interval` dat geen tijdsduur is) laat het bouwen van de container falen. Zonder config blijft alles werken met
+      één type `default` op `optional`.
+    - `TwoFactorChallengeService::mint(subject, purpose)` en `resolve(challenge, purpose)` vervangen `mint(int)` en
+      `resolveUserId()`; de constructor vraagt een `ClockInterface`.
+    - De binding van `$issuer` is van `TwoFactorController` naar het nieuwe `TwoFactorSetupService` verhuisd.
+      `AuthService`, `TwoFactorController`, `MailService`, `SendMailMessageHandler` en `JwtRefreshListener` kregen
+      andere constructor-argumenten; dat raakt alleen code die ze met de hand aanmaakt.
+    - `POST /api/auth/register` geeft voor een gebruikerstype met modus `required` geen token maar `201
+      {twoFactorSetupRequired, challenge, methods}`.
+    - `GET /api/profile/2fa/status` geeft naast `enabled` nu ook `method` (`totp`, `email` of `null`).
+    - Maak `/api/auth/2fa/resend`, `/api/auth/2fa/setup` en `/api/auth/2fa/setup/confirm` publiek in de eigen
+      `security.yaml`, zoals `/api/auth/2fa/verify` (zie `tests/App/config/packages/security.yaml`).
+    - **Resetten gaat via superbeheer, niet via een commando:** `POST /api/super-admin/two-factor/reset`
+      (`SuperAdminTwoFactorController`, `ROLE_SUPER_ADMIN`; 204, 400, 403 voor de eigen 2FA, 404 voor een onbekend
+      account). Die route vraagt, net als de andere routes onder `/api/super-admin`, een stateless firewall van het
+      project op `^/api/super-admin`. Een project dat de controllers van de bundle per bestand importeert, importeert
+      `src/Auth/Controller/SuperAdminTwoFactorController.php`. Vanuit code: `TwoFactorResetService::resetTwoFactorOf()`.
+  - **Migratie `Version20261211090000`:** stopt vooraf als een super-admin een gebruikersnaam heeft die geen geldig
+    e-mailadres is (zie hierboven). Maakt de vijf `two_factor_*`-tabellen en zet `totp` en `email` in
+    `two_factor_method_types`. Bevestigde TOTP van gebruikers gaat mee naar `two_factor_user_settings`, zonder
+    backup-codes; een niet bevestigde opzet (`totp_pending_secret`) vervalt; wie `totp_enabled = 1` had zonder secret
+    verliest de vlag. `down()` bewaart alleen bevestigde TOTP van gebruikers, zonder backup-codes; mailmethoden,
+    instellingen van super-admins, backup-codes, mailcodes en gebruikte bevestigingen gaan verloren.
+  - Modus `off`: inloggen is klaar na het wachtwoord, ook bij een opgeslagen methode. Een type op `off` zetten schakelt
+    2FA van bestaande gebruikers stilzwijgend uit.
+  - Elke login met de mailmethode stuurt een nieuwe code, ook vlak na een eerdere (`resend_after_seconds` geldt niet
+    voor de login, wel voor `resend`); de nieuwe code maakt de vorige onbruikbaar. Na het uurlimiet `max_per_hour`,
+    zonder mailadres of met een mail die niet weg kan, gaat er geen code en geeft de login de challenge met
+    `codeSent: false` (een backup-code of later `resend` werkt nog).
+  - Modus `required` zonder methode die ingesteld kan worden (alleen `email` en geen adres): login en register geven
+    `409 {error: 'No two-factor method is available for this account'}` (`NoTwoFactorMethodAvailableException`) in
+    plaats van een setup-stap met een lege lijst; register maakt de gebruiker dan niet aan.
+  - Mislukt een transactie van de 2FA (register, het bevestigen van een instelling, het opslaan van een mailcode), dan
+    wordt hij teruggedraaid en de `EntityManager` gesloten, zodat een latere flush niets half schrijft. Een weigering
+    van een limiet voor mailcodes (te snel, uurlimiet) laat hem open: daar is nog niets opgeslagen.
+  - Een gebruikerstype dat de resolver geeft maar dat niet in de config staat blijft een 500
+    (`UnknownTwoFactorUserTypeException`, een configfout), maar `register` maakt de gebruiker dan niet aan.
+  - 2FA voor super-admins kan alleen via de services: de form-login `/super-admin/login` van de bundle dwingt de modus
+    niet af. Een project dat super-admins op `required` zet, importeert die login niet maar gebruikt een eigen login
+    met `TwoFactorLoginService` (`docs/two-factor.md`).
+  - Modus `required`: een account zonder bevestigde methode (na uitzetten of reset) krijgt van `JwtRefreshListener` geen
+    nieuw `X-Auth-Token` meer; het lopende token loopt af en de volgende login vraagt eerst een methode.
+- **Deprecated:** `TotpService::verifyCode()` (verdwijnt in 2.0). Een code die ermee gecontroleerd is, kan opnieuw
+  gebruikt worden: de methode claimt de tijdstap niet. Gebruik `TotpService::findTimeStepOfCode()` en claim de stap met
+  `TwoFactorUserSettingRepository::claimTotpTimeStepOnce()`, of laat `TwoFactorSetupService::verifySecondFactor()` de
+  tweede factor controleren. De bundle roept `verifyCode()` zelf niet meer aan.
+
+## [0.9.1] - 2026-11-12
 
 - **Cron: een cron in een andere tijdzone dan UTC draait weer op tijd.** `CronScheduleResolver::getNextRunAt()` gaf de
   volgende run terug in de tijdzone van de cron. Doctrine slaat `crons.next_run_at` op als kloktijd zonder zone, en

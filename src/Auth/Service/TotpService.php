@@ -6,6 +6,8 @@ namespace VanDerSangen\ProjectTemplateBundle\Auth\Service;
 
 use OTPHP\TOTP;
 use SensitiveParameter;
+use Symfony\Component\Clock\ClockInterface;
+use Symfony\Component\Clock\NativeClock;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
 
 /**
@@ -13,21 +15,28 @@ use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
  *
  * Secrets are handled in plaintext here but are always stored encrypted at
  * rest via {@see CredentialEncryptor} (encryptSecret/decryptSecret). Backup
- * codes are returned in plaintext once (to show the user) and otherwise only
- * ever stored/compared as password hashes.
+ * codes are made and checked by TwoFactorBackupCodeService.
+ *
+ * A code is accepted once: findTimeStepOfCode() gives the time step of the code, and the caller claims that step on the
+ * setting (TwoFactorUserSettingRepository::claimTotpTimeStepOnce()), so a code, or one of an earlier step, does not
+ * work a second time.
  */
 class TotpService
 {
-    private const int BACKUP_CODE_COUNT = 8;
-    private const int BACKUP_CODE_BYTES = 5; // -> 10 hex chars
+    private const int CODE_LENGTH = 6;
 
     // RFC 6238 recommends a 160-bit (20-byte) secret. This is what the common
     // authenticator apps expect and keeps the enrolment QR comfortably scannable;
     // otphp's default (64 bytes) produces a needlessly dense code.
     private const int SECRET_BYTES = 20;
 
+    /**
+     * @param CredentialEncryptor $encryptor Encrypts the secret at rest.
+     * @param ClockInterface      $clock     The current time; the system clock unless a test gives another.
+     */
     public function __construct(
         private readonly CredentialEncryptor $encryptor,
+        private readonly ClockInterface $clock = new NativeClock(),
     ) {
     }
 
@@ -52,72 +61,67 @@ class TotpService
     }
 
     /**
-     * Verify a 6-digit code against the secret, tolerating one period (±30s) of
-     * clock drift so a code entered right on a boundary still validates.
+     * Verify a 6-digit code against the secret, tolerating one period (±30s) of clock drift so a code entered right on
+     * a boundary still validates.
+     *
+     * This does not stop a code from being used twice; a login or a confirmation uses findTimeStepOfCode() and claims
+     * the step on the setting.
+     *
+     * @param string $secret The plain secret.
+     * @param string $code   The code as typed.
+     *
+     * @return bool Whether the code belongs to the current period or the one before or after it.
+     *
+     * @deprecated Since 1.0, to be removed in 2.0: a code checked with it can be used again (no replay protection).
+     *             Use findTimeStepOfCode() and claim the step with
+     *             TwoFactorUserSettingRepository::claimTotpTimeStepOnce(), or let
+     *             TwoFactorSetupService::verifySecondFactor() check the second factor.
      */
     public function verifyCode(string $secret, #[SensitiveParameter] string $code): bool
     {
+        return $this->findTimeStepOfCode($secret, $code) !== null;
+    }
+
+    /**
+     * Finds the time step a code belongs to, tolerating one period (±30s) of clock drift.
+     *
+     * @param string $secret The plain secret.
+     * @param string $code   The code as typed.
+     *
+     * @return int|null The time step (periods since the epoch of the code) of the current period, the one before or the
+     *                  one after it whose code this is, or null when it is none of them.
+     */
+    public function findTimeStepOfCode(string $secret, #[SensitiveParameter] string $code): ?int
+    {
         $code = $this->normalize($code);
+
         if ($code === '') {
-            return false;
+            return null;
         }
 
         $totp = TOTP::createFromSecret($secret);
         $period = $totp->getPeriod();
+        $now = $this->clock->now()->getTimestamp();
 
         foreach ([0, -$period, $period] as $offset) {
-            if ($totp->verify($code, time() + $offset)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Generate a fresh set of one-time recovery codes.
-     *
-     * @return array{plain: list<string>, hashed: list<string>}
-     *         'plain' is shown to the user once; 'hashed' is what gets stored.
-     */
-    public function generateBackupCodes(): array
-    {
-        $plain = [];
-        $hashed = [];
-
-        for ($i = 0; $i < self::BACKUP_CODE_COUNT; $i++) {
-            $raw = bin2hex(random_bytes(self::BACKUP_CODE_BYTES));
-            $plain[] = substr($raw, 0, 5) . '-' . substr($raw, 5, 5);
-            $hashed[] = password_hash($raw, PASSWORD_DEFAULT);
-        }
-
-        return ['plain' => $plain, 'hashed' => $hashed];
-    }
-
-    /**
-     * Consume a recovery code: if it matches one of the stored hashes, return
-     * the remaining hashes (with the used one removed); otherwise return null.
-     *
-     * @param array<int, string> $hashes
-     *
-     * @return array<int, string>|null
-     */
-    public function consumeBackupCode(array $hashes, #[SensitiveParameter] string $code): ?array
-    {
-        $candidate = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $code) ?? '');
-        if ($candidate === '') {
-            return null;
-        }
-
-        foreach ($hashes as $index => $hash) {
-            if (password_verify($candidate, $hash)) {
-                unset($hashes[$index]);
-
-                return array_values($hashes);
+            if ($totp->verify($code, $now + $offset)) {
+                return intdiv($now + $offset - $totp->getEpoch(), $period);
             }
         }
 
         return null;
+    }
+
+    /**
+     * Tells a TOTP code apart from a backup code without checking either.
+     *
+     * @param string $code The code as typed.
+     *
+     * @return bool Whether the input, spaces and dashes ignored, is exactly as many digits as a TOTP code has.
+     */
+    public function isShapedLikeCode(#[SensitiveParameter] string $code): bool
+    {
+        return preg_match(sprintf('/^\d{%d}$/', self::CODE_LENGTH), $this->normalize($code)) === 1;
     }
 
     public function encryptSecret(#[SensitiveParameter] string $secret): string
@@ -132,6 +136,6 @@ class TotpService
 
     private function normalize(string $code): string
     {
-        return preg_replace('/\s+/', '', $code) ?? '';
+        return preg_replace('/[\s\-]+/', '', $code) ?? '';
     }
 }

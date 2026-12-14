@@ -37,6 +37,24 @@ class CredentialEncryptor
         return base64_encode($nonce . sodium_crypto_secretbox($plaintext, $nonce, $this->key));
     }
 
+    /**
+     * Keyed, deterministic hash (BLAKE2b) for values that must be compared but never read back, such as mail codes.
+     *
+     * The key is a subkey derived from the configured secret and the context, so the same value hashes
+     * differently per purpose and per secret.
+     *
+     * @param string $value   The value to hash.
+     * @param string $context Names the purpose of the hash (domain separation).
+     *
+     * @return string Lowercase hex, 64 characters.
+     */
+    public function keyedHash(#[SensitiveParameter] string $value, string $context): string
+    {
+        $subkey = sodium_crypto_generichash($context, $this->key);
+
+        return bin2hex(sodium_crypto_generichash($value, $subkey));
+    }
+
     public function decrypt(string $ciphertext): string
     {
         $decoded = base64_decode($ciphertext, true);

@@ -6,6 +6,8 @@ namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
 use OTPHP\TOTP;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use Symfony\Component\Clock\MockClock;
 use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
 use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
 
@@ -36,6 +38,18 @@ class TotpServiceTest extends TestCase
         $this->assertStringContainsString(rawurlencode('user@qonnecthub.nl'), $uri);
     }
 
+    /**
+     * The method verifyCode() existed in 0.9 but does not claim a code, so a code checked with it can be used again;
+     * it stays for projects that call it, marked deprecated with the way to go instead.
+     */
+    public function testVerifyCodeIsDeprecatedInFavourOfClaimingTheTimeStep(): void
+    {
+        $docComment = (string) (new ReflectionMethod(TotpService::class, 'verifyCode'))->getDocComment();
+
+        $this->assertMatchesRegularExpression('/@deprecated .*findTimeStepOfCode\(\)/s', $docComment);
+        $this->assertStringContainsString('claimTotpTimeStepOnce()', $docComment);
+    }
+
     public function testVerifyAcceptsCurrentCode(): void
     {
         $service = $this->service();
@@ -58,6 +72,22 @@ class TotpServiceTest extends TestCase
         $this->assertTrue($service->verifyCode($secret, $previousCode));
     }
 
+    public function testFindTimeStepOfCodeGivesTheStepOfTheCurrentPreviousOrNextPeriod(): void
+    {
+        $clock = new MockClock('2026-12-13 10:00:10');
+        $service = new TotpService(new CredentialEncryptor('test-secret'), $clock);
+        $secret = $service->generateSecret();
+        $totp = TOTP::createFromSecret($secret);
+        $now = $clock->now()->getTimestamp();
+        $currentStep = intdiv($now, 30);
+
+        $this->assertSame($currentStep, $service->findTimeStepOfCode($secret, $totp->at($now)));
+        $this->assertSame($currentStep - 1, $service->findTimeStepOfCode($secret, $totp->at($now - 30)));
+        $this->assertSame($currentStep + 1, $service->findTimeStepOfCode($secret, $totp->at($now + 30)));
+        $this->assertNull($service->findTimeStepOfCode($secret, $totp->at($now - 60)));
+        $this->assertNull($service->findTimeStepOfCode($secret, ''));
+    }
+
     public function testVerifyRejectsWrongCode(): void
     {
         $service = $this->service();
@@ -73,51 +103,6 @@ class TotpServiceTest extends TestCase
         $code = TOTP::createFromSecret($secret)->now();
 
         $this->assertTrue($service->verifyCode($secret, ' ' . substr($code, 0, 3) . ' ' . substr($code, 3) . ' '));
-    }
-
-    public function testGenerateBackupCodesReturnsFormattedPlainAndHashes(): void
-    {
-        $codes = $this->service()->generateBackupCodes();
-
-        $this->assertCount(8, $codes['plain']);
-        $this->assertCount(8, $codes['hashed']);
-
-        foreach ($codes['plain'] as $plain) {
-            $this->assertMatchesRegularExpression('/^[0-9a-f]{5}-[0-9a-f]{5}$/', $plain);
-        }
-        foreach ($codes['hashed'] as $index => $hash) {
-            $this->assertNotSame($codes['plain'][$index], $hash);
-            $this->assertStringStartsWith('$', $hash);
-        }
-    }
-
-    public function testConsumeBackupCodeRemovesMatchedHash(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $remaining = $service->consumeBackupCode($codes['hashed'], $codes['plain'][2]);
-
-        $this->assertIsArray($remaining);
-        $this->assertCount(7, $remaining);
-    }
-
-    public function testConsumeBackupCodeAcceptsCodeWithoutDash(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $noDash = str_replace('-', '', $codes['plain'][0]);
-
-        $this->assertNotNull($service->consumeBackupCode($codes['hashed'], $noDash));
-    }
-
-    public function testConsumeBackupCodeReturnsNullForUnknownCode(): void
-    {
-        $service = $this->service();
-        $codes = $service->generateBackupCodes();
-
-        $this->assertNull($service->consumeBackupCode($codes['hashed'], 'zzzzz-zzzzz'));
     }
 
     public function testSecretEncryptDecryptRoundtrip(): void

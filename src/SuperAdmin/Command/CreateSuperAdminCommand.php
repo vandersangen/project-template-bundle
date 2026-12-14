@@ -35,15 +35,11 @@ class CreateSuperAdminCommand extends Command
 
         $io->title('Super-Admin aanmaken');
 
-        $username = $io->ask('Gebruikersnaam', null, function (?string $value): string {
-            if (empty($value)) {
-                throw new RuntimeException('Gebruikersnaam mag niet leeg zijn.');
-            }
-            return $value;
-        });
+        $email = $io->ask('E-mailadres', null, $this->validEmail(...));
 
-        if ($this->repository->findByUsername($username) !== null) {
-            $io->error(sprintf('Er bestaat al een super-admin met gebruikersnaam "%s".', $username));
+        if ($this->repository->findByEmail($email) !== null) {
+            $io->error(sprintf('Er bestaat al een super-admin met e-mailadres "%s".', $email));
+
             return Command::FAILURE;
         }
 
@@ -70,14 +66,32 @@ class CreateSuperAdminCommand extends Command
         }
 
         $user = new SuperAdminUser();
-        $user->setUsername($username);
+        $user->setEmail($email);
         $user->setPassword($this->passwordHasher->hashPassword($user, $plainPassword));
 
         $this->entityManager->persist($user);
         $this->entityManager->flush();
 
-        $io->success(sprintf('Super-admin "%s" is succesvol aangemaakt.', $username));
+        $io->success(sprintf('Super-admin "%s" is succesvol aangemaakt.', $email));
 
         return Command::SUCCESS;
+    }
+
+    /**
+     * @param string|null $value The answer.
+     *
+     * @return string The address without surrounding spaces.
+     *
+     * @throws RuntimeException When the answer is not a valid email address; the question is then asked again.
+     */
+    private function validEmail(?string $value): string
+    {
+        $email = trim((string) $value);
+
+        if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            throw new RuntimeException(sprintf('"%s" is geen geldig e-mailadres.', $email));
+        }
+
+        return $email;
     }
 }

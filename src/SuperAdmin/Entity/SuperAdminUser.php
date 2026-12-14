@@ -4,23 +4,30 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity;
 
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\TwoFactorSubject;
 use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Repository\SuperAdminUserRepository;
 use DateTimeImmutable;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 
+/**
+ * A super admin of the project. The email address is the login identifier and the address a two-factor code by mail
+ * goes to.
+ */
 #[ORM\Entity(repositoryClass: SuperAdminUserRepository::class)]
 #[ORM\Table(name: 'super_admin_users')]
-class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterface
+#[ORM\UniqueConstraint(name: 'uniq_super_admin_users_email', columns: ['email'])]
+class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterface, TwoFactorSubject
 {
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]
     private ?int $id = null;
 
-    #[ORM\Column(length: 180, unique: true)]
-    private ?string $username = null;
+    #[ORM\Column(length: 180)]
+    private ?string $email = null;
 
     #[ORM\Column(length: 255)]
     private ?string $password = null;
@@ -38,14 +45,18 @@ class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterfac
         return $this->id;
     }
 
-    public function getUsername(): ?string
+    public function getEmail(): ?string
     {
-        return $this->username;
+        return $this->email;
     }
 
-    public function setUsername(string $username): static
+    /**
+     * @param string $email The email address: the login identifier, and where a code by mail goes.
+     */
+    public function setEmail(string $email): static
     {
-        $this->username = $username;
+        $this->email = $email;
+
         return $this;
     }
 
@@ -71,9 +82,24 @@ class SuperAdminUser implements UserInterface, PasswordAuthenticatedUserInterfac
         return $this;
     }
 
+    public function getTwoFactorOwnerType(): TwoFactorOwnerType
+    {
+        return TwoFactorOwnerType::SUPER_ADMIN;
+    }
+
+    public function getTwoFactorEmail(): ?string
+    {
+        return $this->email;
+    }
+
+    public function getTwoFactorAccountName(): string
+    {
+        return (string) $this->email;
+    }
+
     public function getUserIdentifier(): string
     {
-        return (string) $this->username;
+        return (string) $this->email;
     }
 
     public function getRoles(): array

@@ -9,3 +9,10 @@ project_template:
             klanten: { label: 'Klanten' }
             medewerkers: { label: 'Medewerkers' }
             gasten: { label: 'Niet ingelogd', guest: true }
+    two_factor:
+        user_types:
+            member: { mode: required }
+            admin: { mode: optional }
+            outsider: { mode: 'off' }
+            apponly: { mode: required, methods: [totp] }
+            mailonly: { mode: optional, methods: [email] }

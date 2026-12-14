@@ -13,6 +13,7 @@ class DefaultMailTemplate
     public const string PASSWORD_RESET = 'password_reset';
     public const string WELCOME = 'welcome';
     public const string PASSWORD_RESET_CONFIRMATION = 'password_reset_confirmation';
+    public const string TWO_FACTOR_CODE = 'two_factor_code';
 
     private const string TEMPLATES_DIR = __DIR__ . '/templates';
 

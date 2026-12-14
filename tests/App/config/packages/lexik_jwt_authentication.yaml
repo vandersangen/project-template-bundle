@@ -3,3 +3,6 @@ lexik_jwt_authentication:
     public_key: '%env(resolve:JWT_PUBLIC_KEY)%'
     pass_phrase: '%env(JWT_PASSPHRASE)%'
 
+    # WSL2 and VM clocks step back by up to a second when they resync; without leeway a token minted just before such
+    # a step has an iat "in the future" for the next request and is refused as "Invalid JWT Token".
+    clock_skew: 5

@@ -4,167 +4,209 @@ declare(strict_types=1);
 
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Auth;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\ORM\EntityManagerInterface;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
-use OTPHP\TOTP;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
-use VanDerSangen\ProjectTemplateBundle\Auth\Service\TotpService;
-use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorChallengeService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorMethodType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Enum\TwoFactorOwnerType;
+use VanDerSangen\ProjectTemplateBundle\Auth\Exception\NoTwoFactorMethodAvailableException;
 use VanDerSangen\ProjectTemplateBundle\Auth\Mail\AuthMailSenderInterface;
-use VanDerSangen\ProjectTemplateBundle\Shared\Service\CredentialEncryptor;
+use VanDerSangen\ProjectTemplateBundle\Auth\Result\TwoFactorLoginStep;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\AuthService;
+use VanDerSangen\ProjectTemplateBundle\Auth\Service\TwoFactorLoginService;
+use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Entity\SuperAdminUser;
 use VanDerSangen\ProjectTemplateBundle\User\Entity\User;
 use VanDerSangen\ProjectTemplateBundle\User\Service\UserService;
 
+/**
+ * How AuthService turns the steps of TwoFactorLoginService into the JSON payloads of the bundle's login routes.
+ */
 class AuthServiceTwoFactorTest extends TestCase
 {
     private const string PASSWORD = 'Secret123!';
-    private const int USER_ID = 7;
 
-    private TotpService $totpService;
-    private TwoFactorChallengeService $challengeService;
-    private string $plainSecret;
+    private User $user;
+
+    /**
+     * @var TwoFactorLoginService&MockObject
+     */
+    private TwoFactorLoginService $loginService;
 
     protected function setUp(): void
     {
-        $encryptor = new CredentialEncryptor('test-secret');
-        $this->totpService = new TotpService($encryptor);
-        $this->challengeService = new TwoFactorChallengeService($encryptor);
-        $this->plainSecret = $this->totpService->generateSecret();
+        $this->user = new User();
+        $this->user->setEmail('user@qonnecthub.nl');
+        $this->user->setPassword(password_hash(self::PASSWORD, PASSWORD_BCRYPT));
+        $this->user->setFirstName('Two');
+        $this->user->setLastName('Factor');
+
+        $this->loginService = $this->createMock(TwoFactorLoginService::class);
     }
 
-    public function testLoginWithoutTwoFactorReturnsToken(): void
+    public function testCompleteStepGivesAToken(): void
     {
-        $user = $this->makeUser(twoFactor: false);
-        $auth = $this->authService($this->userService($user), $this->jwtManager('jwt-abc'));
+        $this->loginService->method('startAfterPassword')->willReturn(TwoFactorLoginStep::complete());
 
-        $result = $auth->login('user@qonnecthub.nl', self::PASSWORD);
+        $result = $this->authService($this->jwtManager('jwt-abc'))->login('user@qonnecthub.nl', self::PASSWORD);
 
-        $this->assertSame('jwt-abc', $result['token']);
-        $this->assertArrayNotHasKey('twoFactorRequired', $result);
+        $this->assertSame('jwt-abc', $result['token'] ?? null);
+        $this->assertArrayNotHasKey('twoFactorRequired', $result ?? []);
     }
 
-    public function testLoginWithTwoFactorReturnsChallengeAndNoToken(): void
+    public function testCodeRequiredStepGivesTheMethodAndChallengeAndNoToken(): void
     {
-        $user = $this->makeUser(twoFactor: true);
-        $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
+        $this->loginService->method('startAfterPassword')
+            ->willReturn(TwoFactorLoginStep::codeRequired(TwoFactorMethodType::EMAIL, 'login-challenge', false));
 
-        $result = $auth->login('user@qonnecthub.nl', self::PASSWORD);
+        $result = $this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', self::PASSWORD);
 
-        $this->assertTrue($result['twoFactorRequired']);
-        $this->assertArrayHasKey('challenge', $result);
-        $this->assertArrayNotHasKey('token', $result);
-        // The challenge must resolve back to this user.
-        $this->assertSame(self::USER_ID, $this->challengeService->resolveUserId($result['challenge']));
+        $this->assertSame(
+            ['twoFactorRequired' => true, 'method' => 'email', 'challenge' => 'login-challenge', 'codeSent' => false],
+            $result,
+        );
     }
 
-    public function testLoginWithWrongPasswordReturnsNull(): void
+    public function testCodeRequiredStepOfAnAppSaysNothingAboutAMail(): void
     {
-        $user = $this->makeUser(twoFactor: true);
-        $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
+        $this->loginService->method('startAfterPassword')
+            ->willReturn(TwoFactorLoginStep::codeRequired(TwoFactorMethodType::TOTP, 'login-challenge'));
 
-        $this->assertNull($auth->login('user@qonnecthub.nl', 'wrong-password'));
+        $result = $this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', self::PASSWORD);
+
+        $this->assertSame(
+            ['twoFactorRequired' => true, 'method' => 'totp', 'challenge' => 'login-challenge'],
+            $result,
+        );
     }
 
-    public function testVerifyWithValidTotpCodeReturnsToken(): void
+    public function testRegisterOfARequiredUserTypeGivesTheSetupStepAndNoToken(): void
     {
-        $user = $this->makeUser(twoFactor: true);
-        $userService = $this->userService($user);
-        $userService->expects($this->never())->method('save');
-        $auth = $this->authService($userService, $this->jwtManager('jwt-ok'));
-
-        $challenge = $this->challengeService->mint(self::USER_ID);
-        $code = TOTP::createFromSecret($this->plainSecret)->now();
-
-        $result = $auth->verifyTwoFactor($challenge, $code);
-
-        $this->assertSame('jwt-ok', $result['token']);
-    }
-
-    public function testVerifyWithInvalidChallengeReturnsNull(): void
-    {
-        $auth = $this->authService(
-            $this->createMock(UserService::class),
+        $this->loginService->method('startAfterPassword')->willReturn(TwoFactorLoginStep::setupRequired(
+            'setup-challenge',
+            [TwoFactorMethodType::TOTP],
+        ));
+        $userService = $this->createMock(UserService::class);
+        $userService->method('findByEmail')->willReturn(null);
+        $userService->method('createUser')->willReturn($this->user);
+        $authService = new AuthService(
+            $userService,
             $this->jwtManagerNeverCalled(),
+            $this->createMock(AuthMailSenderInterface::class),
+            $this->loginService,
+            $this->createStub(EntityManagerInterface::class),
         );
 
-        $code = TOTP::createFromSecret($this->plainSecret)->now();
+        $result = $authService->register('user@qonnecthub.nl', self::PASSWORD, 'Two', 'Factor');
 
-        $this->assertNull($auth->verifyTwoFactor('garbage-challenge', $code));
+        $this->assertSame(
+            ['twoFactorSetupRequired' => true, 'challenge' => 'setup-challenge', 'methods' => ['totp']],
+            $result,
+        );
     }
 
-    public function testVerifyWithWrongCodeReturnsNull(): void
+    public function testARegisterThatFailsRollsBackAndClosesTheEntityManager(): void
     {
-        $user = $this->makeUser(twoFactor: true);
-        $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
+        $this->loginService->method('startAfterPassword')
+            ->willThrowException(new NoTwoFactorMethodAvailableException());
+        $userService = $this->createMock(UserService::class);
+        $userService->method('findByEmail')->willReturn(null);
+        $userService->method('createUser')->willReturn($this->user);
+        $connection = $this->createMock(Connection::class);
+        $connection->method('isTransactionActive')->willReturn(true);
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getConnection')->willReturn($connection);
+        $entityManager->expects($this->never())->method('commit');
+        $entityManager->expects($this->once())->method('rollback');
+        $entityManager->expects($this->once())->method('close');
+        $authService = new AuthService(
+            $userService,
+            $this->jwtManagerNeverCalled(),
+            $this->createMock(AuthMailSenderInterface::class),
+            $this->loginService,
+            $entityManager,
+        );
 
-        $challenge = $this->challengeService->mint(self::USER_ID);
+        $this->expectException(NoTwoFactorMethodAvailableException::class);
 
-        $this->assertNull($auth->verifyTwoFactor($challenge, '000000'));
+        $authService->register('user@qonnecthub.nl', self::PASSWORD, 'Two', 'Factor');
     }
 
-    public function testVerifyWithBackupCodeConsumesItAndReturnsToken(): void
+    public function testSetupRequiredStepGivesTheChallengeAndTheMethodsAndNoToken(): void
     {
-        $codes = $this->totpService->generateBackupCodes();
-        $user = $this->makeUser(twoFactor: true, backupHashes: $codes['hashed']);
+        $this->loginService->method('startAfterPassword')->willReturn(TwoFactorLoginStep::setupRequired(
+            'setup-challenge',
+            [TwoFactorMethodType::TOTP, TwoFactorMethodType::EMAIL],
+        ));
 
-        $userService = $this->userService($user);
-        $userService->expects($this->once())
-            ->method('save')
-            ->with($this->callback(
-                static fn (User $saved): bool => count($saved->getTotpBackupCodes()) === 7,
-            ));
+        $result = $this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', self::PASSWORD);
 
-        $auth = $this->authService($userService, $this->jwtManager('jwt-backup'));
-        $challenge = $this->challengeService->mint(self::USER_ID);
-
-        $result = $auth->verifyTwoFactor($challenge, $codes['plain'][0]);
-
-        $this->assertSame('jwt-backup', $result['token']);
+        $this->assertSame(
+            ['twoFactorSetupRequired' => true, 'challenge' => 'setup-challenge', 'methods' => ['totp', 'email']],
+            $result,
+        );
     }
 
-    public function testVerifyRejectsUserWithTwoFactorDisabled(): void
+    public function testWrongPasswordReturnsNullWithoutAStep(): void
     {
-        $user = $this->makeUser(twoFactor: false);
-        $auth = $this->authService($this->userService($user), $this->jwtManagerNeverCalled());
+        $this->loginService->expects($this->never())->method('startAfterPassword');
 
-        $challenge = $this->challengeService->mint(self::USER_ID);
-        $code = TOTP::createFromSecret($this->plainSecret)->now();
-
-        $this->assertNull($auth->verifyTwoFactor($challenge, $code));
+        $this->assertNull($this->authService($this->jwtManagerNeverCalled())->login('user@qonnecthub.nl', 'wrong'));
     }
 
-    /**
-     * @param bool                $twoFactor
-     * @param array<int, string>  $backupHashes
-     */
-    private function makeUser(bool $twoFactor, array $backupHashes = []): User
+    public function testVerifiedCodeGivesAToken(): void
     {
-        $user = new User();
-        $user->setEmail('user@qonnecthub.nl');
-        $user->setPassword(password_hash(self::PASSWORD, PASSWORD_BCRYPT));
-        $user->setFirstName('Two');
-        $user->setLastName('Factor');
+        $this->loginService->method('completeWithCode')
+            ->with('login-challenge', '123456', TwoFactorOwnerType::USER, '203.0.113.9')
+            ->willReturn($this->user);
 
-        $idProperty = new ReflectionProperty(User::class, 'id');
-        $idProperty->setValue($user, self::USER_ID);
+        $result = $this->authService($this->jwtManager('jwt-ok'))
+            ->verifyTwoFactor('login-challenge', '123456', '203.0.113.9');
 
-        if ($twoFactor) {
-            $user->setTotpEnabled(true);
-            $user->setTotpSecret($this->totpService->encryptSecret($this->plainSecret));
-            $user->setTotpBackupCodes($backupHashes);
-        }
-
-        return $user;
+        $this->assertSame('jwt-ok', $result['token'] ?? null);
     }
 
-    private function userService(User $user): UserService
+    public function testRefusedCodeReturnsNull(): void
+    {
+        $this->loginService->method('completeWithCode')->willReturn(null);
+
+        $this->assertNull($this->authService($this->jwtManagerNeverCalled())->verifyTwoFactor('challenge', '000000'));
+    }
+
+    public function testSuperAdminChallengeGivesNoUserToken(): void
+    {
+        $this->loginService->method('completeWithCode')->willReturn(new SuperAdminUser());
+
+        $this->assertNull($this->authService($this->jwtManagerNeverCalled())->verifyTwoFactor('challenge', '123456'));
+    }
+
+    public function testConfirmedSetupGivesATokenAndTheBackupCodes(): void
+    {
+        $this->loginService->method('confirmSetupWithChallenge')
+            ->with('setup-challenge', '123456', TwoFactorOwnerType::USER)
+            ->willReturn(['subject' => $this->user, 'backupCodes' => ['aaaaa-bbbbb']]);
+
+        $authService = $this->authService($this->jwtManager('jwt-setup'));
+
+        $result = $authService->confirmTwoFactorSetup('setup-challenge', '123456');
+
+        $this->assertSame('jwt-setup', $result['token'] ?? null);
+        $this->assertSame(['aaaaa-bbbbb'], $result['backupCodes'] ?? null);
+    }
+
+    private function authService(JWTTokenManagerInterface $jwtManager): AuthService
     {
         $userService = $this->createMock(UserService::class);
-        $userService->method('findByEmail')->willReturn($user);
-        $userService->method('findById')->with(self::USER_ID)->willReturn($user);
+        $userService->method('findByEmail')->willReturn($this->user);
 
-        return $userService;
+        return new AuthService(
+            $userService,
+            $jwtManager,
+            $this->createMock(AuthMailSenderInterface::class),
+            $this->loginService,
+            $this->createStub(EntityManagerInterface::class),
+        );
     }
 
     private function jwtManager(string $token): JWTTokenManagerInterface
@@ -181,16 +223,5 @@ class AuthServiceTwoFactorTest extends TestCase
         $jwtManager->expects($this->never())->method('create');
 
         return $jwtManager;
-    }
-
-    private function authService(UserService $userService, JWTTokenManagerInterface $jwtManager): AuthService
-    {
-        return new AuthService(
-            $userService,
-            $jwtManager,
-            $this->createMock(AuthMailSenderInterface::class),
-            $this->totpService,
-            $this->challengeService,
-        );
     }
 }

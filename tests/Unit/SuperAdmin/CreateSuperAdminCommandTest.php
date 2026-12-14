@@ -35,8 +35,8 @@ class CreateSuperAdminCommandTest extends TestCase
     public function testSuccessfulCreation(): void
     {
         $this->repository->expects($this->once())
-            ->method('findByUsername')
-            ->with('newadmin')
+            ->method('findByEmail')
+            ->with('newadmin@example.nl')
             ->willReturn(null);
 
         $this->passwordHasher->expects($this->once())
@@ -52,45 +52,89 @@ class CreateSuperAdminCommandTest extends TestCase
             ->method('flush');
 
         $tester = new CommandTester($this->command);
-        $tester->setInputs(['newadmin', 'StrongPass123!', 'StrongPass123!']);
+        $tester->setInputs(['newadmin@example.nl', 'StrongPass123!', 'StrongPass123!']);
         $exitCode = $tester->execute([]);
 
         $this->assertSame(Command::SUCCESS, $exitCode);
-        $this->assertStringContainsString('newadmin', $tester->getDisplay());
+        $this->assertStringContainsString('newadmin@example.nl', $tester->getDisplay());
     }
 
-    public function testFailsWhenUsernameAlreadyExists(): void
+    public function testCreateSuperAdminStoresTheEmailAsLoginAndTwoFactorAddress(): void
+    {
+        $this->repository->method('findByEmail')->willReturn(null);
+        $this->passwordHasher->method('hashPassword')->willReturn('hashed_password');
+
+        $persisted = null;
+        $this->entityManager->expects($this->once())
+            ->method('persist')
+            ->willReturnCallback(static function (object $entity) use (&$persisted): void {
+                $persisted = $entity;
+            });
+
+        $tester = new CommandTester($this->command);
+        $tester->setInputs([' lars@example.nl ', 'StrongPass123!', 'StrongPass123!']);
+        $exitCode = $tester->execute([]);
+
+        $this->assertSame(Command::SUCCESS, $exitCode);
+        $this->assertInstanceOf(SuperAdminUser::class, $persisted);
+        $this->assertSame('lars@example.nl', $persisted->getEmail());
+        $this->assertSame('lars@example.nl', $persisted->getUserIdentifier());
+        $this->assertSame('lars@example.nl', $persisted->getTwoFactorEmail());
+    }
+
+    public function testAsksAgainForAnAddressThatIsNotValid(): void
+    {
+        $this->repository->method('findByEmail')->willReturn(null);
+        $this->passwordHasher->method('hashPassword')->willReturn('hashed_password');
+
+        $persisted = null;
+        $this->entityManager->method('persist')
+            ->willReturnCallback(static function (object $entity) use (&$persisted): void {
+                $persisted = $entity;
+            });
+
+        $tester = new CommandTester($this->command);
+        $tester->setInputs(['lars', 'lars@example.nl', 'StrongPass123!', 'StrongPass123!']);
+        $exitCode = $tester->execute([]);
+
+        $this->assertSame(Command::SUCCESS, $exitCode);
+        $this->assertStringContainsString('geen geldig e-mailadres', $tester->getDisplay());
+        $this->assertInstanceOf(SuperAdminUser::class, $persisted);
+        $this->assertSame('lars@example.nl', $persisted->getEmail());
+    }
+
+    public function testFailsWhenEmailAlreadyExists(): void
     {
         $existingUser = new SuperAdminUser();
-        $existingUser->setUsername('existing');
+        $existingUser->setEmail('existing@example.nl');
 
         $this->repository->expects($this->once())
-            ->method('findByUsername')
-            ->with('existing')
+            ->method('findByEmail')
+            ->with('existing@example.nl')
             ->willReturn($existingUser);
 
         $this->entityManager->expects($this->never())->method('persist');
         $this->entityManager->expects($this->never())->method('flush');
 
         $tester = new CommandTester($this->command);
-        $tester->setInputs(['existing']);
+        $tester->setInputs(['existing@example.nl']);
         $exitCode = $tester->execute([]);
 
         $this->assertSame(Command::FAILURE, $exitCode);
-        $this->assertStringContainsString('existing', $tester->getDisplay());
+        $this->assertStringContainsString('existing@example.nl', $tester->getDisplay());
     }
 
     public function testFailsWhenPasswordsDoNotMatch(): void
     {
         $this->repository->expects($this->once())
-            ->method('findByUsername')
+            ->method('findByEmail')
             ->willReturn(null);
 
         $this->passwordHasher->expects($this->never())->method('hashPassword');
         $this->entityManager->expects($this->never())->method('persist');
 
         $tester = new CommandTester($this->command);
-        $tester->setInputs(['admin', 'StrongPass123!', 'DifferentPass456!']);
+        $tester->setInputs(['admin@example.nl', 'StrongPass123!', 'DifferentPass456!']);
         $exitCode = $tester->execute([]);
 
         $this->assertSame(Command::FAILURE, $exitCode);

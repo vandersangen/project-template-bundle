@@ -12,7 +12,7 @@ use VanDerSangen\ProjectTemplateBundle\SuperAdmin\Repository\SuperAdminUserRepos
 
 class SuperAdminLoginTest extends WebTestCase
 {
-    private const string USERNAME = 'functional-superadmin';
+    private const string USERNAME = 'functional-superadmin@example.com';
     private const string PASSWORD = 'TestPassword1!';
 
     protected function setUp(): void
@@ -22,12 +22,12 @@ class SuperAdminLoginTest extends WebTestCase
 
         /** @var SuperAdminUserRepository $repo */
         $repo = $container->get(SuperAdminUserRepository::class);
-        if ($repo->findByUsername(self::USERNAME) === null) {
+        if ($repo->findByEmail(self::USERNAME) === null) {
             $em = $container->get('doctrine')->getManager();
             /** @var UserPasswordHasherInterface $hasher */
             $hasher = $container->get(UserPasswordHasherInterface::class);
             $user = new SuperAdminUser();
-            $user->setUsername(self::USERNAME);
+            $user->setEmail(self::USERNAME);
             $user->setPassword($hasher->hashPassword($user, self::PASSWORD));
             $em->persist($user);
             $em->flush();
@@ -86,7 +86,7 @@ class SuperAdminLoginTest extends WebTestCase
 
         $crawler = $client->request(\Symfony\Component\HttpFoundation\Request::METHOD_GET, '/super-admin/login');
         $form = $crawler->selectButton('Inloggen')->form([
-            '_username' => 'nonexistent-user',
+            '_username' => 'nonexistent-user@example.com',
             '_password' => 'SomePassword1!',
         ]);
         $client->submit($form);

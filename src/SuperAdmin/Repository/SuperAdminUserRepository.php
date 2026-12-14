@@ -18,8 +18,13 @@ class SuperAdminUserRepository extends ServiceEntityRepository
         parent::__construct($registry, SuperAdminUser::class);
     }
 
-    public function findByUsername(string $username): ?SuperAdminUser
+    /**
+     * @param string $email The email address, the login identifier.
+     *
+     * @return SuperAdminUser|null The super admin with that address, or null when there is none.
+     */
+    public function findByEmail(string $email): ?SuperAdminUser
     {
-        return $this->findOneBy(['username' => $username]);
+        return $this->findOneBy(['email' => $email]);
     }
 }

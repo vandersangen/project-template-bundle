@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace VanDerSangen\ProjectTemplateBundle\Tests\Unit\Queue;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 use VanDerSangen\ProjectTemplateBundle\Queue\ProcessRunner;
 
@@ -14,6 +15,22 @@ class ProcessRunnerTest extends TestCase
     {
         $this->assertTrue((new ProcessRunner())->run(new Process([PHP_BINARY, '-r', 'echo 1;'])));
         $this->assertFalse((new ProcessRunner())->run(new Process([PHP_BINARY, '-r', 'exit(3);'])));
+    }
+
+    public function testAProcessThatRunsPastItsTimeoutIsStopped(): void
+    {
+        $process = new Process([PHP_BINARY, '-r', 'echo "begun"; sleep(30);']);
+        $process->setTimeout(1);
+        $started = microtime(true);
+
+        try {
+            (new ProcessRunner())->run($process, static function (string $output): void {
+            });
+            $this->fail('The timeout was not enforced.');
+        } catch (ProcessTimedOutException) {
+            $this->assertFalse($process->isRunning());
+            $this->assertLessThan(10, microtime(true) - $started);
+        }
     }
 
     public function testOutputIsReportedWhileTheProcessRunsAndOnceAtTheEnd(): void

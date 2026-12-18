@@ -3,7 +3,7 @@
 Alle noemenswaardige wijzigingen per release. Consumers pinnen `^1.0`; elke tag bereikt
 alle consumers bij hun eerstvolgende `composer update`.
 
-## [1.0.1] - 2026-12-18 (ook als 0.9.2 voor `^0.9`)
+## [1.0.1] - 2026-12-18
 
 - **Cron: een vastgelopen cron-commando houdt de worker niet meer vast.** `RunCronMessageHandler` startte het commando
   zonder tijdslimiet. Een commando dat bleef hangen, bijvoorbeeld op een databaseverbinding waar niets meer op terugkwam,

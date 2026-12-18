@@ -3,6 +3,15 @@
 Alle noemenswaardige wijzigingen per release. Consumers pinnen `^1.0`; elke tag bereikt
 alle consumers bij hun eerstvolgende `composer update`.
 
+## [1.0.1] - 2026-12-18 (ook als 0.9.2 voor `^0.9`)
+
+- **Cron: een vastgelopen cron-commando houdt de worker niet meer vast.** `RunCronMessageHandler` startte het commando
+  zonder tijdslimiet. Een commando dat bleef hangen, bijvoorbeeld op een databaseverbinding waar niets meer op terugkwam,
+  hield daardoor de queue-worker vast. Andere crons en berichten werden pas weer opgepakt nadat het commando met de hand
+  werd gestopt. Nu wordt het commando na `project_template.queue.cron_timeout_seconds` gestopt (standaard 3600, `0` voor
+  geen limiet). De run faalt dan met "Cron command timed out: stopped after N seconds.", de cron blijft staan voor zijn
+  volgende run en de worker gaat door.
+
 ## [Unreleased]
 
 Dit wordt **1.0.0** (nog niet getagd): een nieuwe major-versie, omdat de punten onder "Breaking" werk vragen in elk

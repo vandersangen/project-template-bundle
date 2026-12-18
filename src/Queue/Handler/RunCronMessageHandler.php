@@ -16,6 +16,8 @@ use VanDerSangen\ProjectTemplateBundle\Queue\Repository\QueueJobLogRepository;
 use Symfony\Component\HttpKernel\KernelInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 use Throwable;
 
@@ -36,6 +38,8 @@ class RunCronMessageHandler implements AsyncMessageHandlerInterface
         private readonly QueueJobLogContext $queueJobLogContext,
         private readonly QueueJobLogRepository $queueJobLogRepository,
         private readonly LoggerInterface $logger,
+        #[Autowire(param: 'project_template.queue.cron_timeout_seconds')]
+        private readonly int $timeoutSeconds = 3600,
     ) {
     }
 
@@ -63,8 +67,20 @@ class RunCronMessageHandler implements AsyncMessageHandlerInterface
             }
         }
         $process = new Process($commandLine);
-        $process->setTimeout(null);
-        if (!$this->processRunner->run($process, $this->writeOutputToTheLog(...))) {
+        // A command that hangs (e.g. on a database connection that died on the way) would otherwise hold the only
+        // worker for good: no other cron or message is handled until it is stopped by hand.
+        $process->setTimeout($this->timeoutSeconds > 0 ? $this->timeoutSeconds : null);
+
+        try {
+            $succeeded = $this->processRunner->run($process, $this->writeOutputToTheLog(...));
+        } catch (ProcessTimedOutException) {
+            throw new RuntimeException(sprintf(
+                'Cron command timed out: stopped after %d seconds.',
+                $this->timeoutSeconds,
+            ));
+        }
+
+        if (!$succeeded) {
             try {
                 $errorOutput = $process->getErrorOutput();
             } catch (\Exception) {

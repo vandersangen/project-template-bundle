@@ -69,6 +69,11 @@ class ProjectTemplateExtension extends Extension implements PrependExtensionInte
             'project_template.queue.max_cron_output_bytes',
             $config['queue']['max_cron_output_bytes'],
         );
+        // Queue: how long a cron command may run before it is stopped, so one that hangs does not hold the worker
+        $container->setParameter(
+            'project_template.queue.cron_timeout_seconds',
+            $config['queue']['cron_timeout_seconds'],
+        );
 
         // Feature flags: the audiences a flag can be switched for, by key in config order; empty when the project
         // configures none. Configuration checks them, so a wrong key fails the container build, not a request.

@@ -18,6 +18,8 @@ use VanDerSangen\ProjectTemplateBundle\Queue\QueueJobLogContext;
 use VanDerSangen\ProjectTemplateBundle\Queue\Repository\QueueJobLogRepository;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpKernel\KernelInterface;
+use Symfony\Component\Process\Process;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 
 class RunCronMessageHandlerTest extends TestCase
 {
@@ -114,6 +116,67 @@ class RunCronMessageHandlerTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Cron command failed:');
         ($this->handler)(new RunCronMessage(2));
+    }
+
+    public function testTheCommandGetsTheConfiguredTimeout(): void
+    {
+        $this->givenCron(3);
+        $this->processRunner->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(function (Process $process): bool {
+                $this->assertSame(3600.0, $process->getTimeout());
+
+                return true;
+            });
+
+        ($this->handler)(new RunCronMessage(3));
+    }
+
+    public function testATimeoutOfZeroMeansNoLimit(): void
+    {
+        $this->givenCron(3);
+        $handler = new RunCronMessageHandler(
+            $this->cronRepository,
+            $this->cronScheduleResolver,
+            $this->kernel,
+            $this->processRunner,
+            $this->queueJobLogContext,
+            $this->queueJobLogRepository,
+            $this->logger,
+            0,
+        );
+        $this->processRunner->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(function (Process $process): bool {
+                $this->assertNull($process->getTimeout());
+
+                return true;
+            });
+
+        $handler(new RunCronMessage(3));
+    }
+
+    public function testACommandThatTimesOutFailsTheRunWithoutUpdatingTheCron(): void
+    {
+        $this->givenCron(3);
+        $this->processRunner->method('run')->willReturnCallback(static function (Process $process): bool {
+            throw new ProcessTimedOutException($process, ProcessTimedOutException::TYPE_GENERAL);
+        });
+        $this->cronRepository->expects($this->never())->method('save');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cron command timed out: stopped after 3600 seconds.');
+
+        ($this->handler)(new RunCronMessage(3));
+    }
+
+    private function givenCron(int $id): void
+    {
+        $cron = new Cron();
+        $cron->setCommand('list');
+        $cron->setSchedule('* * * * *');
+        $this->cronRepository->method('find')->with($id)->willReturn($cron);
+        $this->kernel->method('getProjectDir')->willReturn('/app');
+        $this->cronScheduleResolver->method('getNextRunAt')->willReturn(new \DateTimeImmutable('+1 minute'));
     }
 
     public function testInvokeBuildsCommandLineWithPositionalAndNamedArguments(): void
